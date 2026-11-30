@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.3
+// @version      5.3.4
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.4: 修「图文」与前面「投稿 277」贴太近——数字徽标后面没有 gap，克隆项直接插在徽标后就紧贴数字。新增 tabGap() 量相邻原生 tab 的实际间距，给克隆项设等值的 margin-left，与其它 tab 等距。
 // @changelog    v5.3.3: 修「图文」跟着「投稿」一起变蓝、共用下划线——cloneNode 把模板的激活态 class(on/active/selected 等)、aria-selected、下划线节点全复制过来了。克隆后剥离所有激活标记与下划线 span、清掉内联激活色、显式 aria-selected=false，hover 只轻微变淡不用主题蓝；图文是独立入口，视觉上不再像投稿的一部分。
 // @changelog    v5.3.2: 修两个偶发问题：①头部收起后顶部留大片空白——.hdr.hid 只用 transform 移走视觉，sticky 元素仍占文档流；收起改 position:fixed 脱离文档流，内容自然上移。②「投稿 23」被插成「投稿 图文 23」——真实页面数字徽标是 tab 的后续兄弟节点而非内部子元素，插入前用 afterBadges() 跳过连续徽标兄弟再插，投稿和数字作为整体不被拆开。
 // @changelog    v5.3.1: 页内入口融入 tab 栏——v5.3.0 自己造的 button 把「投稿 999+」劈成「投稿 | 图文聚合 | 999+」且没有B站tab的图标/结构/激活态。改成克隆完整 tab 项(整块 cloneNode)后只换图片图标+文字「图文」、清掉数字徽标，class/样式/间距全继承，徽标跟着原 tab 不分离。两个入口名字统一改为「图文」，浮动圆按钮也去掉「聚合」两字。
@@ -1058,7 +1059,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.3</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.4</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3771,18 +3772,52 @@ body.locked{overflow:hidden!important}
     const w = window.open(url, '_blank');
     if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
   }
+  /* v5.3.4：测相邻原生 tab 的间距，用作克隆项的前间距。
+     徽标（如 277）后面通常没有 gap，「图文」直接插在它后面就会贴在一起；
+     用真实 tab 间距补 margin-left，才能和其它 tab 看起来一样松紧。 */
+  function tabGap(tab) {
+    if (!tab || !tab.parentElement) return 16;
+    const sibs = Array.prototype.slice.call(tab.parentElement.children)
+      .filter((n) => n !== tab && n.getBoundingClientRect().width > 20 &&
+        !/badge|count|num/i.test(String(n.className || '')));
+    // 找与 tab 相邻的同级 tab，量它们之间的距离
+    for (const n of sibs) {
+      const a = tab.getBoundingClientRect(), b = n.getBoundingClientRect();
+      if (Math.abs(a.top - b.top) > 12) continue;
+      const gap = b.left > a.right ? b.left - a.right : a.left - b.right;
+      if (gap > 2 && gap < 80) return Math.round(gap);
+    }
+    return 16;
+  }
+  /* 插入后校正前间距：量出前面元素（徽标或 tab）到克隆项的实际距离，
+     补/减 margin-left 让它等于其它 tab 的间距。flex 容器自带 gap，不能直接设 margin=tabGap。 */
+  function alignTabGap(clone, prev, want) {
+    if (!clone || !prev) return;
+    const a = prev.getBoundingClientRect(), b = clone.getBoundingClientRect();
+    const cur = Math.round(b.left - a.right);
+    const delta = want - cur;
+    if (Math.abs(delta) >= 2) clone.style.marginLeft = Math.max(0, Math.round((parseFloat(clone.style.marginLeft) || 0) + delta)) + 'px';
+  }
   function injectAggTabs() {
     if (location.hostname === 't.bilibili.com') {
       if (document.getElementById('agg-tab-dyn')) return;
       const tab = findTabItem('专栏');
-      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator), afterBadges(tab));
+      if (tab && tab.parentNode) {
+        const b = makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator);
+        tab.parentNode.insertBefore(b, afterBadges(tab));
+        alignTabGap(b, b.previousElementSibling, tabGap(tab));
+      }
     } else if (location.hostname === 'space.bilibili.com') {
       if (document.getElementById('agg-tab-space')) return;
       const m = location.pathname.match(/^\/(\d+)/);
       if (!m) return;
       const mid = m[1];
       const tab = findTabItem('投稿');
-      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-space', tab, '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid)), afterBadges(tab));
+      if (tab && tab.parentNode) {
+        const b = makeTabClone('agg-tab-space', tab, '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid));
+        tab.parentNode.insertBefore(b, afterBadges(tab));
+        alignTabGap(b, b.previousElementSibling, tabGap(tab));
+      }
     }
   }
   injectAggTabs();
@@ -3802,5 +3837,5 @@ body.locked{overflow:hidden!important}
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.3.3] 已加载。');
+  console.log('[B站图文聚合器 v5.3.4] 已加载。');
 })();
