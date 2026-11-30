@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.2.2
+// @version      5.3.0
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.0: 新增两个页内入口：①动态页 t.bilibili.com 的 tab 栏「专栏」右边插入「图文聚」按钮，点开关注图文聚合页；②UP 空间页 space.bilibili.com/{mid} 的「投稿」与「合集和系列」之间插入「图文聚合」按钮，点开该UP全部历史图文单页。@match 增加 space.bilibili.com/*。B站是 SPA，tab 会被路由重建，用 setInterval 持续检测，按钮被移除就重插；tab 用文字匹配 + 位置/尺寸过滤定位（避开正文和弹层）。
 // @changelog    v5.2.2: 发布到 GitHub（ZhiShuide77/bilibili-opus-aggregator）：脚本头 @author/@license/@namespace 换成 GitHub 账号与 MIT 协议链接，README/LICENSE 同步署名。功能无改动。
 // @changelog    v5.2.1: ①瀑布流图注UP名在浅色主题下看不见——遮罩 --grad-info 两种主题都刻意保持深色,而 .pic .info 没设 color 继承 var(--fg)（浅色下是深灰#1f2329）,深字压深底;改成固定用现成的 --on-scrim 浅白,hover 的 UP 名也从 --accent（浅色深粉压深底对比度不够）改成 --on-scrim。②主题文案「白天/夜间」统一改「浅色/深色」。③主题不再两个页面各存一份——原来 cfg.theme 存在各自的 FKEY（UP页是 _su）,动态页切了UP页不变;抽成全局单一来源 bili_opus_agg_theme,head 早期脚本与 applyTheme/按钮都读它,老用户首次打开自动迁移固化。
 // @changelog    v5.2.0: 新增白天主题（顶栏太阳/月亮图标一键切换，存 cfg.theme，UP图文页与动态图文页各存一份）。做法：把散落的 41 处硬编码颜色全部收敛成 CSS token（:root 定义深色基准，html[data-theme="light"] 整组覆盖），命名按用途而非颜色（--on-accent/--hairline/--scrim/--fill-soft）。浅色配色不是凭感觉挑的，是**按 WCAG AA 求解**的：B站品牌粉 #fb7299 在白底上只有 2.64 对比度，直接沿用等于文字看不清；浅色主题改用 #d53971（白字在其上 4.51、它作文字于白底 4.51，双向达标），状态色同理（绿 #278652 / 黄 #8a6100 / 红 #c83b2d / 蓝 #0a6f96）。发丝线与填充色从「白透明」翻成「黑透明」；大图遮罩刻意保持深色（看图是暗房场景）。另在 <head> 加一段早期脚本先读 localStorage 定 data-theme，否则主脚本在 body 末尾才跑，浅色用户会看到「先黑一下再变白」。还设了 color-scheme，让原生控件（input/range/滚动条/复选框）跟着变白。
@@ -13,6 +14,7 @@
 // @changelog 更早的更新记录（v2.9.7 ~ v5.0.2 共 41 条）见同目录《交接文档-B站图文聚合器.md》，含每版的根因、实测数据与踩坑编号。此处只保留最新三版，避免文件头过长。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
+// @match        https://space.bilibili.com/*
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
 // @connect      api.bilibili.com
@@ -1049,7 +1051,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.2.2</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.0</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3656,6 +3658,64 @@ body.locked{overflow:hidden!important}
   function notify2(type, payload) {
     eachWin((w) => { try { w.postMessage(Object.assign({ type: type }, payload), '*'); } catch (e) {} });
   }
+  /* ===== v5.3.0：页内 tab 入口 =====
+     动态页 t.bilibili.com：在「专栏」tab 右边放「图文聚」→ 打开关注聚合页。
+     UP 空间页 space.bilibili.com/{mid}/...：在「投稿」与「合集和系列」之间放「图文聚合」
+       → 打开该 UP 的单页（全部历史图文）。
+     B 站是 SPA，tab 会被路由重建，所以用 setInterval 持续检测：按钮没了就重新插。 */
+  function aggTabBtn(id, label, title, onClick) {
+    const b = document.createElement('button');
+    b.id = id; b.textContent = label; b.title = title;
+    b.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;' +
+      'padding:0 12px;height:32px;margin:0;border:0;border-radius:6px;background:transparent;' +
+      'color:inherit;font:14px/1 inherit;cursor:pointer;white-space:nowrap;vertical-align:middle';
+    b.onmouseenter = () => { b.style.background = 'rgba(251,114,153,.16)'; b.style.color = '#fb7299'; };
+    b.onmouseleave = () => { b.style.background = 'transparent'; b.style.color = 'inherit'; };
+    b.onclick = onClick;
+    return b;
+  }
+  /* 在页面上方找文字匹配的 tab 元素（排除正文/弹层）；取 DOM 里最深、宽度合理的那个 */
+  function findTab(labels) {
+    const all = document.querySelectorAll('a,button,span,div,li');
+    let best = null, bestDepth = -1;
+    for (const el of all) {
+      const t = (el.textContent || '').trim();
+      if (!labels.some((lab) => t === lab || (t.indexOf(lab) === 0 && /^[\s\d.+万]+$/.test(t.slice(lab.length))))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top < 0 || r.top > 420 || r.height <= 0 || r.height > 90 || r.width <= 0 || r.width > 260) continue;
+      let d = 0, p = el; while (p && p !== document.body) { d++; p = p.parentElement; }
+      if (d > bestDepth) { bestDepth = d; best = el; }
+    }
+    return best;
+  }
+  function openSpaceAuthorFromTab(mid) {
+    let name = '';
+    const nm = document.querySelector('.space-name,.up-name,h1,.bili-space-name');
+    if (nm) name = (nm.textContent || '').trim().slice(0, 40);
+    if (!name) name = (document.title || '').split(/[-_|]/)[0].trim().slice(0, 40);
+    // 这是 https 主页里的真实用户点击，直接开窗即可，不需要 blob 页那套具名空白窗
+    const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob) + '#only=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
+    const w = window.open(url, '_blank');
+    if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
+  }
+  function injectAggTabs() {
+    if (location.hostname === 't.bilibili.com') {
+      if (document.getElementById('agg-tab-dyn')) return;
+      const tab = findTab(['专栏']);
+      if (tab && tab.parentNode) tab.parentNode.insertBefore(aggTabBtn('agg-tab-dyn', '图文聚', '打开关注的图文聚合页', openAggregator), tab.nextSibling);
+    } else if (location.hostname === 'space.bilibili.com') {
+      if (document.getElementById('agg-tab-space')) return;
+      const m = location.pathname.match(/^\/(\d+)/);
+      if (!m) return;
+      const mid = m[1];
+      const tab = findTab(['投稿']);
+      if (tab && tab.parentNode) tab.parentNode.insertBefore(aggTabBtn('agg-tab-space', '图文聚合', '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid)), tab.nextSibling);
+    }
+  }
+  injectAggTabs();
+  setInterval(injectAggTabs, 900);
+
   const btn = document.createElement('button');
   btn.textContent = '图文\n聚合';
   btn.title = '在独立标签页打开图文瀑布流';
@@ -3670,5 +3730,5 @@ body.locked{overflow:hidden!important}
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.2.2] 已加载。');
+  console.log('[B站图文聚合器 v5.3.0] 已加载。');
 })();
