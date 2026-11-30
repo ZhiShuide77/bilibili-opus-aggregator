@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.0
+// @version      5.3.1
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.1: 页内入口融入 tab 栏——v5.3.0 自己造的 button 把「投稿 999+」劈成「投稿 | 图文聚合 | 999+」且没有B站tab的图标/结构/激活态。改成克隆完整 tab 项(整块 cloneNode)后只换图片图标+文字「图文」、清掉数字徽标，class/样式/间距全继承，徽标跟着原 tab 不分离。两个入口名字统一改为「图文」，浮动圆按钮也去掉「聚合」两字。
 // @changelog    v5.3.0: 新增两个页内入口：①动态页 t.bilibili.com 的 tab 栏「专栏」右边插入「图文聚」按钮，点开关注图文聚合页；②UP 空间页 space.bilibili.com/{mid} 的「投稿」与「合集和系列」之间插入「图文聚合」按钮，点开该UP全部历史图文单页。@match 增加 space.bilibili.com/*。B站是 SPA，tab 会被路由重建，用 setInterval 持续检测，按钮被移除就重插；tab 用文字匹配 + 位置/尺寸过滤定位（避开正文和弹层）。
 // @changelog    v5.2.2: 发布到 GitHub（ZhiShuide77/bilibili-opus-aggregator）：脚本头 @author/@license/@namespace 换成 GitHub 账号与 MIT 协议链接，README/LICENSE 同步署名。功能无改动。
 // @changelog    v5.2.1: ①瀑布流图注UP名在浅色主题下看不见——遮罩 --grad-info 两种主题都刻意保持深色,而 .pic .info 没设 color 继承 var(--fg)（浅色下是深灰#1f2329）,深字压深底;改成固定用现成的 --on-scrim 浅白,hover 的 UP 名也从 --accent（浅色深粉压深底对比度不够）改成 --on-scrim。②主题文案「白天/夜间」统一改「浅色/深色」。③主题不再两个页面各存一份——原来 cfg.theme 存在各自的 FKEY（UP页是 _su）,动态页切了UP页不变;抽成全局单一来源 bili_opus_agg_theme,head 早期脚本与 applyTheme/按钮都读它,老用户首次打开自动迁移固化。
@@ -1051,7 +1052,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.0</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.1</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3658,42 +3659,72 @@ body.locked{overflow:hidden!important}
   function notify2(type, payload) {
     eachWin((w) => { try { w.postMessage(Object.assign({ type: type }, payload), '*'); } catch (e) {} });
   }
-  /* ===== v5.3.0：页内 tab 入口 =====
-     动态页 t.bilibili.com：在「专栏」tab 右边放「图文聚」→ 打开关注聚合页。
-     UP 空间页 space.bilibili.com/{mid}/...：在「投稿」与「合集和系列」之间放「图文聚合」
-       → 打开该 UP 的单页（全部历史图文）。
-     B 站是 SPA，tab 会被路由重建，所以用 setInterval 持续检测：按钮没了就重新插。 */
-  function aggTabBtn(id, label, title, onClick) {
-    const b = document.createElement('button');
-    b.id = id; b.textContent = label; b.title = title;
-    b.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;' +
-      'padding:0 12px;height:32px;margin:0;border:0;border-radius:6px;background:transparent;' +
-      'color:inherit;font:14px/1 inherit;cursor:pointer;white-space:nowrap;vertical-align:middle';
-    b.onmouseenter = () => { b.style.background = 'rgba(251,114,153,.16)'; b.style.color = '#fb7299'; };
-    b.onmouseleave = () => { b.style.background = 'transparent'; b.style.color = 'inherit'; };
-    b.onclick = onClick;
-    return b;
-  }
-  /* 在页面上方找文字匹配的 tab 元素（排除正文/弹层）；取 DOM 里最深、宽度合理的那个 */
-  function findTab(labels) {
+  /* ===== v5.3.1：页内 tab 入口（克隆真实 tab，不再硬塞按钮）=====
+     v5.3.0 的教训：自己造的 <button> 没 B 站的图标/结构/激活态，而且插在「投稿」文字节点后面，
+     把「投稿 999+」劈成「投稿 | 图文聚合 | 999+」，看着像外挂。
+     现在改成：找到完整 tab 项 → 整块 cloneNode → 只换图标和文字 → 插在它后面。
+     这样 class/结构/样式/间距全继承，徽标数字也跟着原 tab 不分离。 */
+  /* 找「完整 tab 项」：先找文字匹配元素，再向上走到父节点有多个 tab 兄弟的那一层 */
+  function findTabItem(label) {
     const all = document.querySelectorAll('a,button,span,div,li');
-    let best = null, bestDepth = -1;
+    const cands = [];
     for (const el of all) {
       const t = (el.textContent || '').trim();
-      if (!labels.some((lab) => t === lab || (t.indexOf(lab) === 0 && /^[\s\d.+万]+$/.test(t.slice(lab.length))))) continue;
+      if (!(t === label || (t.indexOf(label) === 0 && /^[\s\d.+万]+$/.test(t.slice(label.length))))) continue;
       const r = el.getBoundingClientRect();
-      if (r.top < 0 || r.top > 420 || r.height <= 0 || r.height > 90 || r.width <= 0 || r.width > 260) continue;
-      let d = 0, p = el; while (p && p !== document.body) { d++; p = p.parentElement; }
-      if (d > bestDepth) { bestDepth = d; best = el; }
+      if (r.top < 0 || r.top > 420 || r.width <= 0 || r.width > 300 || r.height <= 0 || r.height > 90) continue;
+      cands.push(el);
     }
-    return best;
+    const depth = (e) => { let d = 0, p = e; while (p && p !== document.body) { d++; p = p.parentElement; } return d; };
+    cands.sort((a, b) => depth(b) - depth(a));   // 最深的（最内层文字节点）优先
+    if (!cands.length) return null;
+    /* 向上找「完整 tab 项」外壳：必须自身含 svg 图标 / 带 tab 类 / 是 a 或 button，
+       且其父节点有多个 tab 兄弟。只匹配文字的 span 不算外壳 —— 克隆它才会丢图标和徽标。 */
+    let item = cands[0];
+    for (let i = 0; i < 5 && item.parentElement; i++) {
+      const isShell = !!item.querySelector('svg') || /tab/i.test(String(item.className || '')) ||
+        item.tagName === 'A' || item.tagName === 'BUTTON';
+      const parN = item.parentElement.children.length;
+      if (isShell && parN >= 3 && parN <= 20) return item;
+      item = item.parentElement;
+    }
+    return cands[0];
+  }
+  /* 把克隆的 tab 项改造成「图文」入口：保留外壳与样式，替换图标、文字，去掉数字徽标 */
+  function makeTabClone(id, template, title, onClick) {
+    const b = template.cloneNode(true);
+    b.id = id; b.title = title;
+    b.removeAttribute('href'); b.removeAttribute('target');
+    b.style.cursor = 'pointer';
+    // 文本节点：数字徽标清空，其余最后一个（tab 文字）改成「图文」
+    const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    texts.forEach((n) => { if (/^\s*\d/.test(n.nodeValue)) n.nodeValue = ''; });
+    const labelNode = texts.filter((n) => n.parentNode && n.nodeValue.trim()).pop();
+    if (labelNode) labelNode.nodeValue = '图文';
+    else b.textContent = '图文';
+    // 图标：保留原 svg 的尺寸/颜色/class，只换 path 成图片图标（按 viewBox 等比，适配 24/18 等各种尺寸）
+    const svg = b.querySelector('svg');
+    if (svg) {
+      const vb = (svg.getAttribute('viewBox') || '0 0 24 24').trim().split(/[\s,]+/);
+      const W = +vb[2] || 24, H = +vb[3] || 24, p = W * 0.16, s = W * 0.075;
+      svg.innerHTML = '<rect x="' + p + '" y="' + p + '" width="' + (W - 2 * p) + '" height="' + (H - 2 * p) +
+        '" rx="' + (W * 0.1) + '" fill="none" stroke="currentColor" stroke-width="' + s + '"/>' +
+        '<circle cx="' + (W * 0.36) + '" cy="' + (H * 0.36) + '" r="' + (W * 0.07) + '" fill="currentColor"/>' +
+        '<path d="M' + p + ' ' + (H - p) + 'l' + (W * 0.28) + ' -' + (H * 0.3) + 'l' + (W * 0.18) + ' ' + (H * 0.18) +
+        'l' + (W * 0.2) + ' -' + (H * 0.22) + 'l' + (W * 0.2) + ' ' + (H * 0.34) +
+        '" fill="none" stroke="currentColor" stroke-width="' + s + '" stroke-linejoin="round"/>';
+    }
+    b.onclick = onClick;
+    return b;
   }
   function openSpaceAuthorFromTab(mid) {
     let name = '';
     const nm = document.querySelector('.space-name,.up-name,h1,.bili-space-name');
     if (nm) name = (nm.textContent || '').trim().slice(0, 40);
     if (!name) name = (document.title || '').split(/[-_|]/)[0].trim().slice(0, 40);
-    // 这是 https 主页里的真实用户点击，直接开窗即可，不需要 blob 页那套具名空白窗
+    // https 主页里的真实用户点击，直接开窗即可
     const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob) + '#only=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
     const w = window.open(url, '_blank');
@@ -3702,22 +3733,22 @@ body.locked{overflow:hidden!important}
   function injectAggTabs() {
     if (location.hostname === 't.bilibili.com') {
       if (document.getElementById('agg-tab-dyn')) return;
-      const tab = findTab(['专栏']);
-      if (tab && tab.parentNode) tab.parentNode.insertBefore(aggTabBtn('agg-tab-dyn', '图文聚', '打开关注的图文聚合页', openAggregator), tab.nextSibling);
+      const tab = findTabItem('专栏');
+      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator), tab.nextSibling);
     } else if (location.hostname === 'space.bilibili.com') {
       if (document.getElementById('agg-tab-space')) return;
       const m = location.pathname.match(/^\/(\d+)/);
       if (!m) return;
       const mid = m[1];
-      const tab = findTab(['投稿']);
-      if (tab && tab.parentNode) tab.parentNode.insertBefore(aggTabBtn('agg-tab-space', '图文聚合', '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid)), tab.nextSibling);
+      const tab = findTabItem('投稿');
+      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-space', tab, '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid)), tab.nextSibling);
     }
   }
   injectAggTabs();
   setInterval(injectAggTabs, 900);
 
   const btn = document.createElement('button');
-  btn.textContent = '图文\n聚合';
+  btn.textContent = '图文';
   btn.title = '在独立标签页打开图文瀑布流';
   Object.assign(btn.style, {
     position: 'fixed', right: '20px', bottom: '90px', zIndex: '99998',
@@ -3730,5 +3761,5 @@ body.locked{overflow:hidden!important}
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.3.0] 已加载。');
+  console.log('[B站图文聚合器 v5.3.1] 已加载。');
 })();
