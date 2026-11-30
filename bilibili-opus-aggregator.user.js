@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.8
+// @version      5.3.9
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.9: 修分区栏「图文」显示不全——只显示单字「图」。根因是克隆项继承了模板 tab 的固定宽度/overflow:hidden，「图文」两字放不下被裁；清掉克隆项及其文字父链的 width/min-width/max-width/overflow/white-space 限制，允许它比相邻单字 tab 宽，图标+两字完整显示。
 // @changelog    v5.3.8: 右下角浮动圆按钮移除——入口集中到分区栏最右边那个「图文」。此前顶部「图文」只有文字没图标，根因是 makeTabClone 仅在模板 tab 自带 svg 时才换图片图标，而「新歌热榜」等是纯文字/CSS 图标无 svg；现在模板没有 svg 时主动造一个插到「图文」前，保证分区栏入口和之前右下角一样带图片图标。
 // @changelog    v5.3.7: 右下角浮动按钮不再是纯文字「图文」——和顶部分区栏的图文入口用同一个图片图标，竖排图标在上、小字在下；path 与 makeTabClone 内的图片图标保持一致，视觉统一。
 // @changelog    v5.3.6: 首页 www.bilibili.com/ 的分区导航栏也插入「图文」入口——之前只处理 t.bilibili.com 动态页，首页不起作用。首页最右是「新歌热榜」，克隆它插到后面（找不到退到「课堂」/「专栏」所在容器末尾），放在整条栏最右边靠边。
@@ -1063,7 +1064,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.8</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.9</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3747,6 +3748,21 @@ body.locked{overflow:hidden!important}
     const labelNode = texts.filter((n) => n.parentNode && n.nodeValue.trim()).pop();
     if (labelNode) labelNode.nodeValue = '图文';
     else b.textContent = '图文';
+    /* v5.3.9：「图文」两字要完整显示——克隆项继承了模板 tab 的固定宽度 / overflow:hidden，
+       两字的宽度放不下就被裁成单字「图」。清掉宽度与溢出限制，允许它比相邻单字 tab 宽一点；
+       文字节点父链同样处理，避免中间 span 的 ellipsis 再裁一次。 */
+    b.style.overflow = 'visible';
+    b.style.whiteSpace = 'nowrap';
+    b.style.width = 'auto'; b.style.minWidth = '0'; b.style.maxWidth = 'none';
+    b.style.flex = 'none';
+    let lp = labelNode && labelNode.parentNode;
+    while (lp && lp !== b) {
+      if (lp.style) {
+        lp.style.overflow = 'visible'; lp.style.whiteSpace = 'nowrap';
+        lp.style.width = 'auto'; lp.style.minWidth = '0'; lp.style.maxWidth = 'none';
+      }
+      lp = lp.parentNode;
+    }
     /* v5.3.8：图标。模板 tab 若自带 svg 就沿用其尺寸/class 换 path；
        若没有 svg（如「新歌热榜」是纯文字/CSS 图标），主动造一个插到「图文」前——
        否则克隆出来的入口只有文字，和右下角那个带图片图标的入口不一致。 */
@@ -3850,5 +3866,5 @@ body.locked{overflow:hidden!important}
 
   /* v5.3.8：右下角浮动圆按钮已移除——用户要把入口集中到分区栏最右边那个带图片图标的「图文」。
      分区栏入口由 injectAggTabs() 注入，openAggregator 仍由它们调用。 */
-  console.log('[B站图文聚合器 v5.3.8] 已加载。');
+  console.log('[B站图文聚合器 v5.3.9] 已加载。');
 })();
