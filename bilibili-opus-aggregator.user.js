@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.1
+// @version      5.3.2
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.2: 修两个偶发问题：①头部收起后顶部留大片空白——.hdr.hid 只用 transform 移走视觉，sticky 元素仍占文档流；收起改 position:fixed 脱离文档流，内容自然上移。②「投稿 23」被插成「投稿 图文 23」——真实页面数字徽标是 tab 的后续兄弟节点而非内部子元素，插入前用 afterBadges() 跳过连续徽标兄弟再插，投稿和数字作为整体不被拆开。
 // @changelog    v5.3.1: 页内入口融入 tab 栏——v5.3.0 自己造的 button 把「投稿 999+」劈成「投稿 | 图文聚合 | 999+」且没有B站tab的图标/结构/激活态。改成克隆完整 tab 项(整块 cloneNode)后只换图片图标+文字「图文」、清掉数字徽标，class/样式/间距全继承，徽标跟着原 tab 不分离。两个入口名字统一改为「图文」，浮动圆按钮也去掉「聚合」两字。
 // @changelog    v5.3.0: 新增两个页内入口：①动态页 t.bilibili.com 的 tab 栏「专栏」右边插入「图文聚」按钮，点开关注图文聚合页；②UP 空间页 space.bilibili.com/{mid} 的「投稿」与「合集和系列」之间插入「图文聚合」按钮，点开该UP全部历史图文单页。@match 增加 space.bilibili.com/*。B站是 SPA，tab 会被路由重建，用 setInterval 持续检测，按钮被移除就重插；tab 用文字匹配 + 位置/尺寸过滤定位（避开正文和弹层）。
 // @changelog    v5.2.2: 发布到 GitHub（ZhiShuide77/bilibili-opus-aggregator）：脚本头 @author/@license/@namespace 换成 GitHub 账号与 MIT 协议链接，README/LICENSE 同步署名。功能无改动。
@@ -663,7 +664,11 @@ body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,"
    负 margin 把 .wrap 的 12px 内边距抵消掉，收起时头部贴住窗口边缘更整齐。 */
 .hdr{position:sticky;top:0;z-index:900;margin:-12px -14px 0;padding:12px 14px 0;
   background:var(--bg);transition:transform .18s ease,opacity .18s ease}
-.hdr.hid{transform:translateY(calc(-100% - 4px));opacity:0;pointer-events:none}
+/* v5.3.2：收起必须让头部真正脱离文档流。
+   旧写法只有 transform:translateY(-100%)，sticky 元素视觉上移走了但**占位还在**，
+   顶部就留下一大块空白（截图里那片黑色区域）。改成 fixed 脱离文档流，内容自然上移。 */
+.hdr.hid{position:fixed;left:0;right:0;top:0;margin:0;
+  transform:translateY(calc(-100% - 4px));opacity:0;pointer-events:none}
 /* 浮动按钮：半透明，只在上表头收起后出现 */
 #fab{position:fixed;right:12px;top:12px;z-index:901;width:34px;height:34px;border-radius:50%;
   border:1px solid var(--line);background:var(--fab-bg);color:var(--fg);
@@ -1052,7 +1057,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.1</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.2</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3690,6 +3695,21 @@ body.locked{overflow:hidden!important}
     }
     return cands[0];
   }
+  /* v5.3.2：真实页面里数字徽标（如「23」）往往是 tab 的**后续兄弟节点**而不是内部子元素。
+     直接插在 tab 后面会把「投稿 23」拆成「投稿 | 图文 | 23」。
+     这里往后跳过连续的徽标兄弟，返回真正的插入锚点。 */
+  function afterBadges(tab) {
+    let at = tab.nextSibling;
+    while (at) {
+      if (at.nodeType === 1) {
+        const t = (at.textContent || '').trim();
+        const isBadge = /^\d/.test(t) || /badge|count|num/i.test(String(at.className || ''));
+        if (isBadge && (at.getBoundingClientRect().width || 0) < 90) { at = at.nextSibling; continue; }
+      }
+      break;
+    }
+    return at;
+  }
   /* 把克隆的 tab 项改造成「图文」入口：保留外壳与样式，替换图标、文字，去掉数字徽标 */
   function makeTabClone(id, template, title, onClick) {
     const b = template.cloneNode(true);
@@ -3734,14 +3754,14 @@ body.locked{overflow:hidden!important}
     if (location.hostname === 't.bilibili.com') {
       if (document.getElementById('agg-tab-dyn')) return;
       const tab = findTabItem('专栏');
-      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator), tab.nextSibling);
+      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator), afterBadges(tab));
     } else if (location.hostname === 'space.bilibili.com') {
       if (document.getElementById('agg-tab-space')) return;
       const m = location.pathname.match(/^\/(\d+)/);
       if (!m) return;
       const mid = m[1];
       const tab = findTabItem('投稿');
-      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-space', tab, '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid)), tab.nextSibling);
+      if (tab && tab.parentNode) tab.parentNode.insertBefore(makeTabClone('agg-tab-space', tab, '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid)), afterBadges(tab));
     }
   }
   injectAggTabs();
@@ -3761,5 +3781,5 @@ body.locked{overflow:hidden!important}
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.3.1] 已加载。');
+  console.log('[B站图文聚合器 v5.3.2] 已加载。');
 })();
