@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.2
+// @version      5.3.3
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.3: 修「图文」跟着「投稿」一起变蓝、共用下划线——cloneNode 把模板的激活态 class(on/active/selected 等)、aria-selected、下划线节点全复制过来了。克隆后剥离所有激活标记与下划线 span、清掉内联激活色、显式 aria-selected=false，hover 只轻微变淡不用主题蓝；图文是独立入口，视觉上不再像投稿的一部分。
 // @changelog    v5.3.2: 修两个偶发问题：①头部收起后顶部留大片空白——.hdr.hid 只用 transform 移走视觉，sticky 元素仍占文档流；收起改 position:fixed 脱离文档流，内容自然上移。②「投稿 23」被插成「投稿 图文 23」——真实页面数字徽标是 tab 的后续兄弟节点而非内部子元素，插入前用 afterBadges() 跳过连续徽标兄弟再插，投稿和数字作为整体不被拆开。
 // @changelog    v5.3.1: 页内入口融入 tab 栏——v5.3.0 自己造的 button 把「投稿 999+」劈成「投稿 | 图文聚合 | 999+」且没有B站tab的图标/结构/激活态。改成克隆完整 tab 项(整块 cloneNode)后只换图片图标+文字「图文」、清掉数字徽标，class/样式/间距全继承，徽标跟着原 tab 不分离。两个入口名字统一改为「图文」，浮动圆按钮也去掉「聚合」两字。
 // @changelog    v5.3.0: 新增两个页内入口：①动态页 t.bilibili.com 的 tab 栏「专栏」右边插入「图文聚」按钮，点开关注图文聚合页；②UP 空间页 space.bilibili.com/{mid} 的「投稿」与「合集和系列」之间插入「图文聚合」按钮，点开该UP全部历史图文单页。@match 增加 space.bilibili.com/*。B站是 SPA，tab 会被路由重建，用 setInterval 持续检测，按钮被移除就重插；tab 用文字匹配 + 位置/尺寸过滤定位（避开正文和弹层）。
@@ -1057,7 +1058,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.2</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.3</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3715,6 +3716,23 @@ body.locked{overflow:hidden!important}
     const b = template.cloneNode(true);
     b.id = id; b.title = title;
     b.removeAttribute('href'); b.removeAttribute('target');
+    /* v5.3.3：模板是「投稿」这个激活 tab，cloneNode 会把它所有激活态一起复制过来——
+       文字/图标变蓝、连底下的下划线也跟着长出来，看起来像「投稿」的一部分。
+       图文是独立入口，必须剥掉激活 class、aria-selected、下划线节点，
+       并显式设成未选中色（继承普通 tab 色），只在 hover 时才给反馈。 */
+    const ACTIVE = /(^|\s)(on|active|active-item|is-active|selected|is-selected|current|is-current|checked)(\s|$)/i;
+    b.className = String(b.className || '').split(/\s+/).filter((c) => c && !ACTIVE.test(' ' + c + ' ')).join(' ');
+    b.removeAttribute('aria-selected'); b.removeAttribute('aria-current');
+    b.setAttribute('aria-selected', 'false');
+    b.style.color = ''; b.style.background = ''; b.style.borderBottomColor = '';
+    // 下划线激活条：B 站可能用 class 含 line/underline/bar/cursor 的 span/i，也可能 ::after（剥 class 后自动消失）
+    Array.prototype.slice.call(b.querySelectorAll('span,i,em,b,div')).forEach((n) => {
+      if (/line|underline|bar|cursor|active|indicator/i.test(String(n.className || ''))) n.remove();
+    });
+    // 不继承任何内联激活色：清掉子节点上的 inline color/border
+    Array.prototype.slice.call(b.querySelectorAll('*')).forEach((n) => {
+      if (n.style) { n.style.color = ''; n.style.borderBottomColor = ''; }
+    });
     b.style.cursor = 'pointer';
     // 文本节点：数字徽标清空，其余最后一个（tab 文字）改成「图文」
     const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
@@ -3737,6 +3755,9 @@ body.locked{overflow:hidden!important}
         '" fill="none" stroke="currentColor" stroke-width="' + s + '" stroke-linejoin="round"/>';
     }
     b.onclick = onClick;
+    // hover 只轻微提亮，不用主题蓝，免得看着像被选中
+    b.addEventListener('mouseenter', () => { b.style.opacity = '.75'; });
+    b.addEventListener('mouseleave', () => { b.style.opacity = ''; });
     return b;
   }
   function openSpaceAuthorFromTab(mid) {
@@ -3781,5 +3802,5 @@ body.locked{overflow:hidden!important}
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.3.2] 已加载。');
+  console.log('[B站图文聚合器 v5.3.3] 已加载。');
 })();
