@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.6
+// @version      5.3.7
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.7: 右下角浮动按钮不再是纯文字「图文」——和顶部分区栏的图文入口用同一个图片图标，竖排图标在上、小字在下；path 与 makeTabClone 内的图片图标保持一致，视觉统一。
 // @changelog    v5.3.6: 首页 www.bilibili.com/ 的分区导航栏也插入「图文」入口——之前只处理 t.bilibili.com 动态页，首页不起作用。首页最右是「新歌热榜」，克隆它插到后面（找不到退到「课堂」/「专栏」所在容器末尾），放在整条栏最右边靠边。
 // @changelog    v5.3.5: 动态页「图文」入口位置改到整条分区导航栏最右边靠边（原来插在「专栏」后面，但专栏右侧还有 活动/社区中心/直播/课堂/新歌热榜，位置不对）。改为 append 到 tab 栏末尾，并用 alignTabGap 保持与其它 tab 等距。
 // @changelog    v5.3.4: 修「图文」与前面「投稿 277」贴太近——数字徽标后面没有 gap，克隆项直接插在徽标后就紧贴数字。新增 tabGap() 量相邻原生 tab 的实际间距，给克隆项设等值的 margin-left，与其它 tab 等距。
@@ -1061,7 +1062,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.6</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.7</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3837,18 +3838,25 @@ body.locked{overflow:hidden!important}
   setInterval(injectAggTabs, 900);
 
   const btn = document.createElement('button');
-  btn.textContent = '图文';
   btn.title = '在独立标签页打开图文瀑布流';
+  /* v5.3.7：右下角不再纯文字——和顶部分区栏「图文」入口用同一个图片图标，
+     竖排：图标在上、小字「图文」在下。path 与 makeTabClone 里的图片图标一致。 */
+  btn.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">' +
+    '<rect x="3.84" y="3.84" width="16.32" height="16.32" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>' +
+    '<circle cx="8.64" cy="8.64" r="1.68" fill="currentColor"/>' +
+    '<path d="M3.84 20.16l6.72-7.2l4.32 4.32l4.8-5.28l4.8 8.16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' +
+    '</svg><span>图文</span>';
   Object.assign(btn.style, {
     position: 'fixed', right: '20px', bottom: '90px', zIndex: '99998',
     width: '52px', height: '52px', borderRadius: '50%', border: 'none',
-    background: '#fb7299', color: '#fff', fontSize: '13px', fontWeight: '600',
-    lineHeight: '1.2', cursor: 'pointer', whiteSpace: 'pre-line',
+    background: '#fb7299', color: '#fff', fontSize: '10px', fontWeight: '600',
+    lineHeight: '1.1', cursor: 'pointer', whiteSpace: 'pre-line',
+    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '1px',
     boxShadow: '0 4px 16px rgba(251,114,153,.45)',
   });
   btn.onmouseenter = () => { btn.style.transform = 'scale(1.08)'; };
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.3.6] 已加载。');
+  console.log('[B站图文聚合器 v5.3.7] 已加载。');
 })();
