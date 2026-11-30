@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.4
+// @version      5.3.6
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @changelog    v5.3.6: 首页 www.bilibili.com/ 的分区导航栏也插入「图文」入口——之前只处理 t.bilibili.com 动态页，首页不起作用。首页最右是「新歌热榜」，克隆它插到后面（找不到退到「课堂」/「专栏」所在容器末尾），放在整条栏最右边靠边。
+// @changelog    v5.3.5: 动态页「图文」入口位置改到整条分区导航栏最右边靠边（原来插在「专栏」后面，但专栏右侧还有 活动/社区中心/直播/课堂/新歌热榜，位置不对）。改为 append 到 tab 栏末尾，并用 alignTabGap 保持与其它 tab 等距。
 // @changelog    v5.3.4: 修「图文」与前面「投稿 277」贴太近——数字徽标后面没有 gap，克隆项直接插在徽标后就紧贴数字。新增 tabGap() 量相邻原生 tab 的实际间距，给克隆项设等值的 margin-left，与其它 tab 等距。
 // @changelog    v5.3.3: 修「图文」跟着「投稿」一起变蓝、共用下划线——cloneNode 把模板的激活态 class(on/active/selected 等)、aria-selected、下划线节点全复制过来了。克隆后剥离所有激活标记与下划线 span、清掉内联激活色、显式 aria-selected=false，hover 只轻微变淡不用主题蓝；图文是独立入口，视觉上不再像投稿的一部分。
 // @changelog    v5.3.2: 修两个偶发问题：①头部收起后顶部留大片空白——.hdr.hid 只用 transform 移走视觉，sticky 元素仍占文档流；收起改 position:fixed 脱离文档流，内容自然上移。②「投稿 23」被插成「投稿 图文 23」——真实页面数字徽标是 tab 的后续兄弟节点而非内部子元素，插入前用 afterBadges() 跳过连续徽标兄弟再插，投稿和数字作为整体不被拆开。
@@ -1059,7 +1061,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.4</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.6</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3799,12 +3801,23 @@ body.locked{overflow:hidden!important}
     if (Math.abs(delta) >= 2) clone.style.marginLeft = Math.max(0, Math.round((parseFloat(clone.style.marginLeft) || 0) + delta)) + 'px';
   }
   function injectAggTabs() {
-    if (location.hostname === 't.bilibili.com') {
+    if (location.hostname === 'www.bilibili.com' && location.pathname === '/') {
+      /* v5.3.6：首页分区栏（动态/热门 | 番剧/…/更多 | 专栏/活动/社区中心 | 直播/课堂/新歌热榜），
+         用户要「图文」在最右边靠边。最右是「新歌热榜」，插它后面；找不到就退到含「专栏」的容器末尾。 */
+      if (document.getElementById('agg-tab-home')) return;
+      let anchor = findTabItem('新歌热榜') || findTabItem('课堂') || findTabItem('专栏');
+      if (!anchor || !anchor.parentElement) return;
+      const b = makeTabClone('agg-tab-home', anchor, '打开关注的图文聚合页', openAggregator);
+      anchor.parentElement.appendChild(b);
+      alignTabGap(b, b.previousElementSibling, tabGap(anchor));
+    } else if (location.hostname === 't.bilibili.com') {
       if (document.getElementById('agg-tab-dyn')) return;
       const tab = findTabItem('专栏');
-      if (tab && tab.parentNode) {
+      if (tab && tab.parentElement) {
         const b = makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator);
-        tab.parentNode.insertBefore(b, afterBadges(tab));
+        /* v5.3.5：用户要「图文」在整条分区栏的最右边靠边，不是插在「专栏」后面
+           （专栏右边还有 活动/社区中心/直播/课堂/新歌热榜）。直接 append 到 tab 栏末尾。 */
+        tab.parentElement.appendChild(b);
         alignTabGap(b, b.previousElementSibling, tabGap(tab));
       }
     } else if (location.hostname === 'space.bilibili.com') {
@@ -3837,5 +3850,5 @@ body.locked{overflow:hidden!important}
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
   document.body.appendChild(btn);
-  console.log('[B站图文聚合器 v5.3.4] 已加载。');
+  console.log('[B站图文聚合器 v5.3.6] 已加载。');
 })();
