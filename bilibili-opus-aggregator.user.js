@@ -1,15 +1,11 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.9
+// @version      5.3.11
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
-// @changelog    v5.3.9: 修分区栏「图文」显示不全——只显示单字「图」。根因是克隆项继承了模板 tab 的固定宽度/overflow:hidden，「图文」两字放不下被裁；清掉克隆项及其文字父链的 width/min-width/max-width/overflow/white-space 限制，允许它比相邻单字 tab 宽，图标+两字完整显示。
-// @changelog    v5.3.8: 右下角浮动圆按钮移除——入口集中到分区栏最右边那个「图文」。此前顶部「图文」只有文字没图标，根因是 makeTabClone 仅在模板 tab 自带 svg 时才换图片图标，而「新歌热榜」等是纯文字/CSS 图标无 svg；现在模板没有 svg 时主动造一个插到「图文」前，保证分区栏入口和之前右下角一样带图片图标。
-// @changelog    v5.3.7: 右下角浮动按钮不再是纯文字「图文」——和顶部分区栏的图文入口用同一个图片图标，竖排图标在上、小字在下；path 与 makeTabClone 内的图片图标保持一致，视觉统一。
-// @changelog    v5.3.6: 首页 www.bilibili.com/ 的分区导航栏也插入「图文」入口——之前只处理 t.bilibili.com 动态页，首页不起作用。首页最右是「新歌热榜」，克隆它插到后面（找不到退到「课堂」/「专栏」所在容器末尾），放在整条栏最右边靠边。
-// @changelog    v5.3.5: 动态页「图文」入口位置改到整条分区导航栏最右边靠边（原来插在「专栏」后面，但专栏右侧还有 活动/社区中心/直播/课堂/新歌热榜，位置不对）。改为 append 到 tab 栏末尾，并用 alignTabGap 保持与其它 tab 等距。
+// @changelog    v5.3.11: 右下角粉色圆形「图文」按钮保持原样，只把位置向上挪到顶部分区栏「社区中心」那一行（右侧），不再改成导航栏tab。
 // @changelog    v5.3.4: 修「图文」与前面「投稿 277」贴太近——数字徽标后面没有 gap，克隆项直接插在徽标后就紧贴数字。新增 tabGap() 量相邻原生 tab 的实际间距，给克隆项设等值的 margin-left，与其它 tab 等距。
 // @changelog    v5.3.3: 修「图文」跟着「投稿」一起变蓝、共用下划线——cloneNode 把模板的激活态 class(on/active/selected 等)、aria-selected、下划线节点全复制过来了。克隆后剥离所有激活标记与下划线 span、清掉内联激活色、显式 aria-selected=false，hover 只轻微变淡不用主题蓝；图文是独立入口，视觉上不再像投稿的一部分。
 // @changelog    v5.3.2: 修两个偶发问题：①头部收起后顶部留大片空白——.hdr.hid 只用 transform 移走视觉，sticky 元素仍占文档流；收起改 position:fixed 脱离文档流，内容自然上移。②「投稿 23」被插成「投稿 图文 23」——真实页面数字徽标是 tab 的后续兄弟节点而非内部子元素，插入前用 afterBadges() 跳过连续徽标兄弟再插，投稿和数字作为整体不被拆开。
@@ -1064,7 +1060,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.9</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.3.4</span><span class="scope" id="scope"></span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -3748,33 +3744,8 @@ body.locked{overflow:hidden!important}
     const labelNode = texts.filter((n) => n.parentNode && n.nodeValue.trim()).pop();
     if (labelNode) labelNode.nodeValue = '图文';
     else b.textContent = '图文';
-    /* v5.3.9：「图文」两字要完整显示——克隆项继承了模板 tab 的固定宽度 / overflow:hidden，
-       两字的宽度放不下就被裁成单字「图」。清掉宽度与溢出限制，允许它比相邻单字 tab 宽一点；
-       文字节点父链同样处理，避免中间 span 的 ellipsis 再裁一次。 */
-    b.style.overflow = 'visible';
-    b.style.whiteSpace = 'nowrap';
-    b.style.width = 'auto'; b.style.minWidth = '0'; b.style.maxWidth = 'none';
-    b.style.flex = 'none';
-    let lp = labelNode && labelNode.parentNode;
-    while (lp && lp !== b) {
-      if (lp.style) {
-        lp.style.overflow = 'visible'; lp.style.whiteSpace = 'nowrap';
-        lp.style.width = 'auto'; lp.style.minWidth = '0'; lp.style.maxWidth = 'none';
-      }
-      lp = lp.parentNode;
-    }
-    /* v5.3.8：图标。模板 tab 若自带 svg 就沿用其尺寸/class 换 path；
-       若没有 svg（如「新歌热榜」是纯文字/CSS 图标），主动造一个插到「图文」前——
-       否则克隆出来的入口只有文字，和右下角那个带图片图标的入口不一致。 */
-    let svg = b.querySelector('svg');
-    if (!svg) {
-      svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('width', '16'); svg.setAttribute('height', '16');
-      svg.style.cssText = 'width:16px;height:16px;flex:none;vertical-align:middle;margin-right:4px';
-      if (labelNode && labelNode.parentNode) labelNode.parentNode.insertBefore(svg, labelNode);
-      else b.insertBefore(svg, b.firstChild);
-    }
+    // 图标：保留原 svg 的尺寸/颜色/class，只换 path 成图片图标（按 viewBox 等比，适配 24/18 等各种尺寸）
+    const svg = b.querySelector('svg');
     if (svg) {
       const vb = (svg.getAttribute('viewBox') || '0 0 24 24').trim().split(/[\s,]+/);
       const W = +vb[2] || 24, H = +vb[3] || 24, p = W * 0.16, s = W * 0.075;
@@ -3829,23 +3800,12 @@ body.locked{overflow:hidden!important}
     if (Math.abs(delta) >= 2) clone.style.marginLeft = Math.max(0, Math.round((parseFloat(clone.style.marginLeft) || 0) + delta)) + 'px';
   }
   function injectAggTabs() {
-    if (location.hostname === 'www.bilibili.com' && location.pathname === '/') {
-      /* v5.3.6：首页分区栏（动态/热门 | 番剧/…/更多 | 专栏/活动/社区中心 | 直播/课堂/新歌热榜），
-         用户要「图文」在最右边靠边。最右是「新歌热榜」，插它后面；找不到就退到含「专栏」的容器末尾。 */
-      if (document.getElementById('agg-tab-home')) return;
-      let anchor = findTabItem('新歌热榜') || findTabItem('课堂') || findTabItem('专栏');
-      if (!anchor || !anchor.parentElement) return;
-      const b = makeTabClone('agg-tab-home', anchor, '打开关注的图文聚合页', openAggregator);
-      anchor.parentElement.appendChild(b);
-      alignTabGap(b, b.previousElementSibling, tabGap(anchor));
-    } else if (location.hostname === 't.bilibili.com') {
+    if (location.hostname === 't.bilibili.com') {
       if (document.getElementById('agg-tab-dyn')) return;
       const tab = findTabItem('专栏');
-      if (tab && tab.parentElement) {
+      if (tab && tab.parentNode) {
         const b = makeTabClone('agg-tab-dyn', tab, '打开关注的图文聚合页', openAggregator);
-        /* v5.3.5：用户要「图文」在整条分区栏的最右边靠边，不是插在「专栏」后面
-           （专栏右边还有 活动/社区中心/直播/课堂/新歌热榜）。直接 append 到 tab 栏末尾。 */
-        tab.parentElement.appendChild(b);
+        tab.parentNode.insertBefore(b, afterBadges(tab));
         alignTabGap(b, b.previousElementSibling, tabGap(tab));
       }
     } else if (location.hostname === 'space.bilibili.com') {
@@ -3864,7 +3824,33 @@ body.locked{overflow:hidden!important}
   injectAggTabs();
   setInterval(injectAggTabs, 900);
 
-  /* v5.3.8：右下角浮动圆按钮已移除——用户要把入口集中到分区栏最右边那个带图片图标的「图文」。
-     分区栏入口由 injectAggTabs() 注入，openAggregator 仍由它们调用。 */
-  console.log('[B站图文聚合器 v5.3.9] 已加载。');
+  const btn = document.createElement('button');
+  btn.textContent = '图文';
+  btn.title = '在独立标签页打开图文瀑布流';
+  Object.assign(btn.style, {
+    position: 'fixed', right: '20px', top: '16px', zIndex: '99998',
+    width: '52px', height: '52px', borderRadius: '50%', border: 'none',
+    background: '#fb7299', color: '#fff', fontSize: '13px', fontWeight: '600',
+    lineHeight: '1.2', cursor: 'pointer', whiteSpace: 'pre-line',
+    boxShadow: '0 4px 16px rgba(251,114,153,.45)',
+  });
+  btn.onmouseenter = () => { btn.style.transform = 'scale(1.08)'; };
+  btn.onmouseleave = () => { btn.style.transform = ''; };
+  btn.onclick = openAggregator;
+  document.body.appendChild(btn);
+  /* v5.3.11：把圆按钮垂直上移到「社区中心」那一行——只动纵向位置，水平仍靠右。
+     测社区中心 tab 的中心 Y，让圆按钮中心与它对齐；找不到就退回 top:16px。
+     页面是 SPA/异步渲染，首次 + 延迟各校正一次。 */
+  function placeFabUp() {
+    const sc = findTabItem('社区中心');
+    if (!sc) return;
+    const r = sc.getBoundingClientRect();
+    if (!(r.height > 0) || r.top < 0 || r.top > 420) return;
+    const cy = r.top + r.height / 2;
+    btn.style.top = Math.max(4, Math.round(cy - 26)) + 'px'; // 按钮 52px 高，中心对齐
+  }
+  placeFabUp();
+  setTimeout(placeFabUp, 600);
+  setInterval(placeFabUp, 2000);
+  console.log('[B站图文聚合器 v5.3.11] 已加载。');
 })();
