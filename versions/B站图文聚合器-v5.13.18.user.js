@@ -907,7 +907,10 @@
            因此没有 ev 的旧记录不再自动列出；真正属于该UP的会在浏览动态、
            查详情时以 feed 证据重新登记回来。用户手动粘贴添加的不受影响
            （那条路径直接进内层 DLC_LIST，不经这里）。
-           缓存本身不删：里面还有原始 url / 创作者信息，7 天过期自然清理。 */
+           缓存记录本身保留不动：里面还有原始 url / 创作者信息，靠 7 天
+           过期自然淘汰。注意 purgeDlcCacheOnce 是一次性的且只清
+           「mid 为空 / lottery_id=0 / 超 7 天」三类，并不会清无 ev 的记录
+           —— 真正拦住它们的是上面这行读取端过滤，每次读取都生效。 */
         if (!DLC_TRUST_EV[String(one.ev || '')]) return;
         list.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                     url: one.url || '',
