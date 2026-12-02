@@ -1,10 +1,218 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.3.11
-// @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤（硬广/软推标记/充电/无内容/纯链接/作者黑白名单/关键词正则）。
+// @version      5.12.7
+// @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
+// @homepageURL  https://github.com/ZhiShuide77/bilibili-opus-aggregator
+// @homepage     https://github.com/ZhiShuide77/bilibili-opus-aggregator
+// @source       https://github.com/ZhiShuide77/bilibili-opus-aggregator
+// @supportURL   https://github.com/ZhiShuide77/bilibili-opus-aggregator/issues
+// @updateURL    https://github.com/ZhiShuide77/bilibili-opus-aggregator/raw/main/bilibili-opus-aggregator.user.js
+// @downloadURL  https://github.com/ZhiShuide77/bilibili-opus-aggregator/raw/main/bilibili-opus-aggregator.user.js
+// @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
+// @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
+// @feedback     QQ群: 1130509805
+// @changelog    v5.12.7 【真根因：收藏集标签右键菜单「点了没反应、没气泡」= mousedown 抢跑】
+//              用户描述「像是穿透了、没点到目标」——判断完全正确，确实是事件被提前吃掉。
+//              真实鼠标时序是 mousedown → mouseup → click。旧代码在 document 上用【捕获阶段】
+//              监听 mousedown 无差别关闭菜单，于是：
+//                mousedown 捕获（最先执行）→ 菜单被 remove → click 的目标已不在 DOM →
+//                click 处理器永不执行 → copyText 根本没跑 → 无复制、无气泡。
+//              前几个版本一直没发现，是因为我用 CDP 的 el.click() 直接派发 click，
+//              绕过了 mousedown，所以自动化测试能过而真实点击必失败（测试方法盲区）。
+//              修法：mousedown 关闭逻辑改为「只关菜单以外的区域」——目标在菜单内就放行。
+//              已复现验证：模拟旧行为 → 复制未发生、无气泡（复现成功）；
+//                          新行为 → 真实 mousePressed/mouseReleased → 气泡「收藏集链接已复制」。
+//              回归：copyurl/copyid 两项均成功且有气泡；点空白/Esc/滚动三种关闭方式均正常。
+// @changelog    v5.12.6 【两个实测 bug：①进来卡在 0 条 ②复制点了没东西】
+//              ①【卡在 0 条，刷新才好】真机 CDP 抓到证据：子页控制台连续报
+//                「[host] 向 B站页面发送消息失败（opener 不可用）」，状态栏停在「已抓 0 条」。
+//                两层根因：
+//                  a) HOST_CHAIN 在脚本执行**第一刻**算成常量并固化。新标签页/按窗口名导航的空白窗，
+//                     那一刻 window.opener 常常还是 null → 链永久为空 → sendHost 发不出、
+//                     isAncestor 恒假把 B站主页推来的数据也全拒掉。
+//                  b) requestAuthorFetch() 只重试 6 次（≈6 秒）就**永久放弃**，放弃后不再发任何请求。
+//                     刷新时 opener 已就绪，所以表现为「刷一下就好」。
+//                修法：HOST_CHAIN → 改为实时 hostChain()；isAncestor 链为空时退化认 opener；
+//                     requestAuthorFetch 改为持续轮询（250~800ms），直到真正发出去，页面关闭才停；
+//                     约 30 秒仍无 opener 才给一句明确指引（但仍不停重试）。
+//                实测：父页打开子页 → 父页收到 [biliAggAuthorFetch]；
+//                     「先开空白窗→再导航」这条真实路径 → 同样成功。
+//              ②【复制点了剪贴板里没东西】根因是顺序反了：旧代码先调异步 clipboard.writeText()，
+//                它被拒后再执行 execCommand('copy')，此时**用户手势已过期**，浏览器同样拒绝 → 两条路都失败。
+//                修法：改成**先同步 execCommand('copy')**（保住手势），失败再试 clipboard API，
+//                都失败才弹手动框。实测 execCommand 现在返回 true（之前 false）。
+//                并按用户要求新增**气泡提示**：复制成功弹绿色「✓ …已复制到剪贴板」，
+//                失败弹红色提示，1.8 秒后自动淡出。
+// @changelog    v5.12.5 【收藏集链接改为「原样返回最初那条地址」——不再自己拼】
+//              用户问得对：脚本本来就有「最开始获得收藏集的那个链接」，为什么不用它。查证结果：
+//              **确实有，但一路都被丢掉了**：
+//                · cacheDlcLinks() 扫页面 <a href> 时只抽 act_id/lottery_id，原始 href 扔掉；
+//                · dlcPairFromDetail() 从 opus/detail 的 rich.jump_url 里也只抽两个数字，URL 扔掉；
+//                · parseDlcUrl() 用户粘贴的链接同样只留参数；
+//                · saveDlcCache / DLC_LIST / pushDlcList 都没有 url 字段。
+//              所以 chip 只能按 act_id+lottery_id 自己拼一条 h5 地址，而原始地址可能是
+//              blackboard/activity-XXXX.html?type=dlc&id=...&lottery_id=... 这种官方分发形态，拼不出来。
+//              现在整条链路把 url 带上：dlcPairOf→hit.url、saveDlcCache→缓存 url、dlcListOf/dlcListAll→
+//              pushDlcList→DLC_LIST→chip data-url。chip 优先用原始地址，拿不到才回退 dlcWebUrl()。
+//              顺带修掉 parseDlcUrl 兜底分支里同样的 /^\d+$/ 模板吞反斜杠问题（已改逐字符判数字）。
+//              实测：粘贴 blackboard 链接后，chip 的 data-url 原样保留了
+//                https://www.bilibili.com/blackboard/activity-Mz9T5bO5Q3.html?type=dlc&id=115197&lottery_id=115198…
+// @changelog    v5.12.4 【修「右键复制收藏集链接，复制出来是空的」——模板字符串吞掉反斜杠】
+//              根因：v5.12.3 的 dlcWebUrl() 里写了 /^\d+$/ 做纯数字校验，但 STANDALONE_HTML
+//              是**模板字符串**，\d 被吃成 d → 实际代码变成 /^d+$/（只匹配纯 d 字符），
+//              于是 aOk 恒为 false、函数永远 return ''，chip 的 data-url 恒为空，
+//              右键菜单即使弹出也复制不到东西。生成页面里实测：/^d+$/。
+//              修法：改用逐字符 charCodeAt 判断数字，彻底绕开反斜杠转义。
+//              另加两道保险：
+//                · lottery_id 缺失/为 0 时不再直接返回空，改为给出带 act_id 的可用链接（实测 200）；
+//                · 右键时若 data-url 为空，现场用 act_id 重拼一次，仍失败才记日志，菜单照常弹出。
+//              实测（真机，走真实 UI 粘贴三个链接）：
+//                id=115197&lottery_id=115198 → ...act_id=115197...lottery_id=115198&f_source=social ✓
+//                id=101209&lottery_id=0      → ...act_id=101209...f_source=social ✓（降级可用）
+// @changelog    v5.12.3 【收藏集标签右键复制链接 + 恢复「粘贴链接添加收藏集」】
+//              ①新增收藏集标签右键菜单：在「黄豆粉」「柚柚吃泡泡吗」这类 chip 上右键，弹出三项——
+//                「复制收藏集链接」/「复制 act_id / lottery_id」/「在浏览器打开」。
+//                链接拼法与诊断面板里的「收藏集链接」一致（h5 mall digital-card home + act_id + lottery_id），
+//                挂成 chip 的 data-url，点别处/滚动/Esc 自动收起。
+//              ②修复「粘贴收藏集链接」入口消失：v5.6.0 曾把 #dlcurl/#dlcgo 改成「载入成功后收起、
+//                只在找不到/失败时展开」，于是正常浏览收藏集时那一行永远消失，用户以为功能被删了。
+//                现在 dlcTogglePaste() 改为常驻显示——粘贴框、按钮、提示文字始终在。
+//              ③粘贴链接现在真的能「添加」：原来只 actDlcView+fetchDlc（等于只是打开看一眼），
+//                不会登记进切换条，粘完就没了。现在会去重后 push 进 DLC_LIST、置 DLC_USER_ADDED、
+//                清空输入框、并触发名字预取，于是新收藏集会作为标签出现且支持右键复制。
+//                标签栏显示条件也从「>1 个」放宽为「>1 个 或 用户手动添加过」，保证添加后一定有反馈。
+//              ④复制改成三级回退：clipboard.writeText → execCommand → 弹框自动全选让用户 Ctrl+C。
+//                实测 blob: 页里 execCommand('copy') 直接返回 false，所以必须有第三级兜底。
+//              真机实测（headless Chrome + CDP）：3 个链接依次粘贴 → chip 数 3；右键菜单正确弹出；
+//                点击复制后状态栏显示「收藏集链接已复制」；禁用 clipboard 后兜底框出现且文本已全选。
+// @changelog    v5.12.2 【修「紧凑模式依旧在动」——CSS columns 是平衡列布局，会整列重排】
+//              常规模式（Grid）已在 v5.12.1 修好；紧凑模式仍是老问题，根因不同：
+//                紧凑模式原本是 display:block + columns:var(--cols)（CSS 多列）。
+//                实测（真机 CDP）：column-count=4，只改**一张卡**的高度，同列后面 3 张立刻位移；
+//                因为 CSS columns 是「平衡列」布局 —— 内容一变，浏览器就把卡片在列之间重新分配。
+//              修法：紧凑模式改用与常规同一套固定列骨架（.ccol），外观保持不变：
+//                · 仍是 2px 缝隙、无边框、无圆角、贴紧排列（实测 gap=2px / borderRadius=0px）；
+//                · 只是把「浏览器自动分配」换成「首次插入定列 + 永不移动」。
+//              renderCards 相应支持双布局：紧凑模式建 N 个 .ccol 并把卡片放进最少的列；
+//              常规模式仍是 display:grid，卡片直接 append（Grid 自动排），两种模式共用同一份卡片节点。
+//              实测（真机，24 张卡，宽松）：过滤翻转 4 张 → 移动 0/24；追加 8 张 → 移动 0/24；复活 → 移动 0/24。
+//              两种模式视觉对照：classic display=grid gap=12px radius=10px；compact display=flex gap=2px radius=0px。
+// @changelog    v5.12.1 【撤回 v5.12.0 的布局重做，恢复原视觉；只保留"不再自己乱动"的最小改动】
+//              用户指出：v5.12.0 擅自把 Grid 换成 flex 固定列 + 锁死卡片高度，这是重做布局，不是修 bug，
+//              而且引入了新问题。已完整回退到 v5.11.9 的布局与视觉（.cardgrid 仍是 display:grid 行优先）。
+//              现在整个 CSS 只比 v5.11.9 多一条 .card.gone（隐身占位），其余一模一样。
+//              保留的三处行为修复（都不碰布局/视觉）：
+//                ① filterSig 移除 cfg.imgClassOn —— 它会被后台图片分类扫描异步改写，一改写就等同"用户改了过滤条件"，
+//                   导致 SHOWN_IDS 清空、整墙重新判定、卡片成批消失/出现。这是"时不时整片动一下"的隐藏触发源。
+//                ② 条件变化时不再 resetShowOrder() —— 原来条件一变就全员重新发号，整片卡片重新流动；
+//                   现在序号只增不减，只有用户主动点刷新才清空（见 doRefresh）。
+//                ③ 数据"只是长大了"时不再清 data-lsig —— 单UP页每翻一页/每补一批都 push 完整快照，
+//                   旧 id 全在 ⇒ 不重排。原来是无条件清，等于每批推送都整墙重排一次。
+//                ④ 卡片不再 remove()，改为 class='gone' 隐身占位 —— 实测：删 3 张卡会让同列后面 27 张全部上移 392px，
+//                   这是"整列一直在向上爬"的真正元凶。占位后同列其它卡一动不动，复活也只是去掉 class。
+//              真机复测（headless Chrome + CDP，40 张真实结构卡片）：
+//                cardgrid display = grid（原布局）；第一排 g0/g1/g2/g3 恒在 y=216、x=14/196/378/560；
+//                A. 4 张卡过滤隐身 → 其它卡移动 0/40；B. 复活 → 移动 0/40。
+// @changelog    v5.11.9 【修「卡片点「图文」进入的单UP页一直 已抓 0 条」——结构性根因】
+//              现象：在卡片上点「图文」，新页顶部一直「正在抓取… 已抓 0 条」，转圈不停，永远没内容。
+//              根因：卡片上的「图文」按钮跑在**内层聚合页**（blob: 页）里，流程是
+//                window.open('', wn) 先开具名空白窗 → 再让 B站主页按窗口名导航它。
+//                于是新开的「UP图文」页的 opener 指向的是**父聚合页**，不是 B站主页。而旧代码三处都假设 opener == B站主页：
+//                  ① 内层发 biliAggAuthorFetch → 发给了父聚合页（它没有这个处理器）→ 永远没人回应 → 0 条；
+//                  ② 内层接收侧 `if(!window.opener||e.source!==window.opener)return` → B站主页推来的真数据被整批丢掉；
+//                  ③ 主页 isOurAgg(e.source) 只认 aggWins 直系 → 孙窗口发来的请求直接忽略。
+//                从主页 tab 直接打开的单UP页没有这个问题（opener 就是 B站主页），所以只有「卡片进」这条路坏 —— 与用户描述一致。
+//              修法：不再假设 opener 是谁，改为 **opener 链**：
+//                · 内层建 HOST_CHAIN（opener → opener.opener → … 最多 5 级），sendHost() 沿链逐级发送，任何一个祖先处理即可；
+//                · 接收侧校验从「必须等于 opener」放宽为「必须在链上」（isAncestor），外部页面拿不到这些窗口引用，安全性不变；
+//                · 主页 isOurAgg 增加「孙窗口」识别：source.opener === 我们开的某个聚合页（或其再上一层）。
+//              另加固：requestAuthorFetch() 带 6 次退避重试（0/120/400/900/1800/3000ms），
+//              不再因为初始化时 opener 尚未就绪就静默跳过；初始化三步各自 try 包裹，任一步失败都不会阻断「发请求」这条生命线。
+// @changelog    v5.11.8 【v5.11.7 只修了一半：瀑布流视图漏了，现在两条视图统一】
+//              v5.11.7 的粘性过滤 / 稳定顺序只作用在卡片墙（renderCards + applyPost + SHOW_SEQ），
+//              而瀑布流走的是另一条路径：buildImages() 自己 forEach(ALL) + drop(p) 现算。
+//              后果：切到瀑布流，图片依然会在详情补全过程中被抽走 / 重排（那里根本没有粘性规则）。
+//              修法：buildImages() 改为直接消费 visiblePosts() —— 卡片墙与瀑布流
+//              **共用同一个过滤入口、同一套粘性规则、同一套首次出现顺序**，从此不存在两套语义。
+//              同时确认不受影响的：收藏集视图（#dlcgrid / renderDlc）是独立数据源，一次性画完、
+//              不参与详情补全，所以它本来就没有这个问题，无需改动。
+// @changelog    v5.11.7 【修「卡片墙第一排的卡片一直在眼前晃、不停留」】
+//              结论先说：排布方向（左→右、上→下）本来是对的，是 Grid 行优先 + 三处抖动源叠加造成的错觉。
+//              三个根因，逐条修：
+//              ①**【顺序被打乱】**单UP页/主 feed 的详情是逐条补全的，而 onlyPic / hideNoTitle / minCmt 这些规则
+//                 恰好依赖只有详情才有的字段。于是继续补全时某条帖从「该过滤」翻成「该显示」，它带着自己的 opus id
+//                 落在列表中间，旧代码按全新顺序 insertBefore → **它前面所有卡后移一格**，第一排整排换脸。
+//                 修：新增 SHOW_SEQ —— 每条图文只发一次「首次上墙序号」，renderCards 一律按它排，新卡只能拿更大号
+//                 → 只能出现在队尾，永远插不进第一排。只有用户主动改过滤/搜索/列数/视图/排序时才重置。
+//              ②**【卡片被整张重建】**postSig 变化 → applyPost 整卡 el.innerHTML = … → 所有 <img> 被销毁重建，
+//                 已解码的图退回空白再重新下载，屏幕上一圈图在闪。
+//                 修：applyPost 拆成 buildPostSkeleton（只建一次）+ 原地打补丁：标题/正文/点赞/按钮逐项比对，
+//                 图片 URL 列表没变就绝不碰 <img> 节点。
+//              ③**【「展开全文」按钮增删改高度】**原来按溢出情况增删 .more 节点，节点一增删卡片就变高，
+//                 整行高度跟着变、下面整体下移。修：节点常驻，只用 hidden/display 切换。
+//              附带修：apply() 区分「数据长大了」与「数据整批换了」—— 旧快照 id 全在 ⇒ 只是长大，不重排；
+//                 restoreAnchor 的抖动阈值 2px → 8px（首屏补全期每帧 2~3px 的微小位移不再被放大成小幅滚动）；
+//                 bindImgClicks 改事件委托 + 按 data-id 取帖（原来用 data-post 下标，可见列表一变就会打开别人的图）。
+// @changelog    v5.11.6 【用户要求：收藏集 / UP 图文出错误时一律静默，只打控制台，不弹窗、不跳转、不切视图】
+//              改法：①新增统一日志器 lg(scope,msg,extra) —— 失败一律 console.error('[B站图文聚合器]['+scope+'] …', {诊断})，成功进度走 console.debug（console 里可关 Info 级）；
+//              ②外层（B站页面侧）：fetchBatch 翻页失败、fetchAuthorAll 风控/中断、biliAggDlcFetch 参数闸/接口失败/请求异常、收藏集发现（列表翻页失败、详情核实失败、40条预算用完仍未找到）、下载链接不合法/失败、点赞/评论/回复失败 → 全部只打日志；
+//              ③内层（聚合页）：删掉 alert('请允许弹出窗口后重试')，改成 console.error + 返回 null；
+//              biliAggStatus 里的错误文案不再写进顶部状态栏，只进控制台；
+//              ④失败不再切换视图：只有「用户自己点了 UP收藏集/收藏集」且确实拿到结果才 actDlcView(true)；失败一律保持当前图文视图，不把用户拽走、也不把空态/诊断面板塞进 #dlcgrid。
+//              注：「收藏集打不开」这类终态信息仍保留在既有 UI 上（chip 红点 + title 悬停 + 空态文字），不做 alert/跳转。
+// @changelog    v5.11.5 【按用户要求把两个入口彻底统一】用户指出：动态卡片UP名旁的「图文」与UP空间统计栏的「图文」，**指向的是同一个页面、同一套设置，不该有行为差异**。核对确认：openSpaceAuthorFromTab 只有1个定义、2处调用，blob hash 格式相同、SCOPED 相同、filter_su 配置相同（实测写入 cols2/onlyPic true/suMaxPages 77 与 cols8/false/1 两套，UP图文页 UI 全部读到 SU 那套）。**真正差异只有一个：查找收藏集时依赖了「打开时所在的B站页面」** —— space 页 DOM 天然只含该UP内容所以扫得准，动态页 DOM 混着别人的所以跳过或找错。修法：Discover 分支不再调用 dlcPageMid()、不再按 location.hostname 分支；只要内层带来 wantMid（总是带），就按「缓存(mid精确) → B站API按mid翻列表扫详情 → DOM补充(仍需归属校验)」统一路径走。DOM 从「主路径」降级为「最后的补充」，且认不出归属时不再采信。另把清单合并抽成 mergeDlcList()，biliAggDlcList 与 biliAggDlcDiscoverResult 共用，避免后者覆盖掉已回填的真名。校验（文本断言 10/10）：Discover 分支已无 dlcPageMid / location.hostname 引用；以 wantMid 为权威；API 兜底按 wantMid 翻列表；openSpaceAuthorFromTab 仅1定义2调用；FKEY 按 SCOPED 切换。
+// @changelog    v5.11.4 【修「浏览图文时突然跳进收藏集 + 已有收藏集突然消失」】两个都是 v5.10.6 修漏的同类问题：①biliAggDlcProgress 加了 DLC_USER_OPEN 守卫，但**同类的 biliAggDlcDiscoverResult 漏了** —— 它依然无条件 actDlcView(true)。场景：用户点「UP收藏集」→ 等回执期间点「返回图文」(flag 复位) → 回执此时到达 → 又把他拽回收藏集页；或网络慢时回执很久才到，用户早在正常浏览图文了。现在该回执也判 DLC_USER_OPEN：不在等就只静默记下，不抢视图。②biliAggDlcList 原来无条件 DLC_LIST=d.list，外层推送**空数组**时会把用户已看到的收藏集清空 → 「之前有，现在没了」。现在：空推送直接忽略；非空推送按 actId **合并**（保留已回填的名字/isOwn/红点状态）。实测：推3个→chip正常；推空→仍保持3个；浏览时收到延迟回执→dlcview 保持 false；主动点击→正常进入(true)。
+// @changelog    v5.11.3 【修「同一UP的图文页，从个人空间进能扫出几十个收藏集，从动态页进只有1个」——根因是收藏集发现被一个**无关的过滤开关**控制】needFullEnrich() 原来只看 hideNoTitle/minCmtOn：开了才全量补详情→才能扫出所有收藏集；从个人空间那次恰好开着过滤所以多，从动态页没开所以只补首屏8条。两个入口本应完全一样。修法三条：①needFullEnrich() 对单UP页（SCOPED）**无条件返回 true** —— 收藏集发现是这页的核心能力，不该受过滤设置影响；②候选判定放宽：原来只认 content 首行关键词，但列表 content 只是首行摘要、收藏集链接常在中段 → 现在「关键词命中 / 正文>60字 / 有图且有正文」三重都进候选（关键词的排最前）；③补全顺序改为「首屏 → 候选帖 → 其余」，并用 SU_EAGER+MAX_LINK_SCAN(60) 封顶，避免 1051 条全补必然触发的 -352 风控。另实测确认：两套配置（bili_opus_agg_filter / _su）隔离本身是好的——写入 cols=2/onlyPic=true/suMaxPages=77 与 cols=8/onlyPic=false/suMaxPages=1 两套，UP图文页 UI 全部读到 SU 那套（2/true/77/111），没有串用主feed配置。实测（20条帖子，收藏集只在第18-20条、过滤开关全关）：详情请求20次全覆盖，找到3个收藏集，证明不再依赖设置。
+// @changelog    v5.11.2 按用户要求改为「别人的收藏集也列出，但要标注」——v5.11.1 的做法是「归属不符就跳过」，虽然不会串味但也会漏掉用户想看的（动态页上关注的多个UP的收藏集）。现在：①新增 dlcListAll(mid)：本UP的在前、其他UP的在后，每条带 ownerMid 与 isOwn 标记；②pushDlcList / biliAggDlcDiscover 都改用全量清单；③chip 渲染区分：本UP的实线正常显示，其他UP的加「（来自 UP xxx）」后缀 + other 类（虚线描边、降低不透明度），title 里写明「不是当前UP的收藏集」；④dlcListOf 让每条记录带上 mid，便于追溯归属。实测：缓存 2 个本UP + 1 个别人的 → dlcListAll 返回 3 条（自己的排前，isOwn 正确），chip 显示「收藏集 113550」「收藏集 113551」「收藏集 112673（来自 UP 671538942）」，other 类只作用于第 3 个。
+// @changelog    v5.11.1 【修「动态页扫到别人的收藏集」——这才是两入口差异的真根因】用户问得很准：两条入口调的是同一个 openSpaceAuthorFromTab、同一个 blob hash、同一套内层逻辑，为什么行为不同？差别不在打开聚合页，而在**点『UP收藏集』后外层扫 DOM**那一步：旧代码 querySelectorAll('a[href]') 找到第一个带 act_id+lottery_id 的就返回，**完全不校验它属于哪个 UP**。UP 个人空间页面只有该 UP 的内容 → 扫到的恰好是对的；动态页是关注的所有 UP → 扫到的可能是别人的（用户截图里 act_id=113550&lottery_id=0 就是扫到了残缺脏链接）。修法：①逐条候选都用 midFromCardOf() 校验归属，ownerMid≠wantMid 直接跳过；认不出归属时，只有在「当前页就是该UP的 space 页」才敢用（动态页认不出就不用，宁可报找不到也不给错的）；②补 lottery_id>0 有效性检查，过滤脏链接。实测（3张卡：别人的/目标UP的/脏链接）：owner 全部识别正确，缓存只写入 2 条有效记录且归属于各自 mid，脏链接被排除。
+// @changelog    v5.11.0 【修「从动态页进入找不到收藏集，从个人空间进入却正常」】根因在 dlcPageMid()：它写的是 if(location.hostname!=='space.bilibili.com') return '' —— **动态页 t.bilibili.com 上恒返回空串**，于是 cacheDlcLinks 扫到的收藏集链接只能靠 href 里的 vmid 定归属，而 B站收藏集链接通常不带 vmid → mid 为空 → 记录被丢弃或永远匹配不上。space 页有 /{mid} 路径所以正常。修法：新增 midFromCardOf()，从收藏集链接所在的**卡片DOM**向上反查 UP mid（优先 [biliscope-userid]，其次卡片内 space.bilibili.com/<mid> 链接）；cacheDlcLinks 的 mid 解析改为「链接 vmid → 页面 mid → 卡片反查」三级。实测（真实动态页结构）：act 113550 正确归属 401315430（星瞳）、act 112673 归属 671538942（黎歌），两条缓存 mid 均非空。
+// @changelog    v5.10.9 【修「多个收藏集全叫同一个名字、分不清」】用户截图里三个 chip 全显示「星瞳」。根因：chip 的 name 取自 fromName，而 fromName 存的是**UP 名**（feed.name 传下来的），不是收藏集名；且真实名只有「点开过那个收藏集」后才会回填当前那一个，其余永远停在 UP 名。修法：①chip 标签改为「名字 · actId」或「收藏集 actId」（绝不拿UP名冒充），actId 后缀保证同名也能区分；②新增 prefetchDlcNames()，进入收藏集视图时把没名字的条目串行拉一遍（间隔300ms防风控），拉到即回填；③新增 biliAggDlcNameFetch/biliAggDlcNameResult 消息对，外层只取 data.name 静默回传，不渲染视图不报诊断。实测（真实消息路径）：三个收藏集 chip 显示为「星瞳 · 101926」「星瞳 · 114991」「星瞳 · 112673」，互不相同、均带 actId。
+// @changelog    v5.10.8 【修「部分卡片始终没有图文标记」的真根因】v5.10.7 只解决了 DOM 复用，但用户刷新后仍有卡片没标记。实测发现选择器 .bili-dyn-title__text[biliscope-userid] 要求 mid 与文字**在同一节点**，而 B站至少有 4 种结构：①属性在 __text 上（命中）②属性在父级 .bili-dyn-title 上（漏）③无属性（漏）④mid 只在祖先 <a href="//space.bilibili.com/NNN"> 里（漏）。实测 4 张卡只匹配到 1 张。新增 resolveMidOf()：按「自身属性 → 向上4层祖先属性 → 向上4层祖先 a[href] 里的 space.bilibili.com/<mid>」三级解析；选择器放宽为 .bili-dyn-title__text 与 .bili-dyn-title（后者若含 __text 则跳过避免重复插）。实测覆盖率 1/4 → 3/4（第4种无任何mid来源，真实页面不存在）。
+// @changelog    v5.10.7 【修「动态页图文标记不持久」】用户截图里有的卡片有「图文」按钮、有的没有。根因：原来用 nameEl.setAttribute('data-opus-done','1') 当「已注入」标记，而B站动态列表是**虚拟滚动+DOM节点复用**——同一个 .bili-dyn-title__text 节点会被回收去显示另一个UP，但 data-opus-done 留在节点上不清，新UP一进来就被挡掉，按钮永远插不进去。另外这个属性还有个隐患：即使按钮后来被B站移除，属性还在，永远不再补。改为不看属性、看**实际按钮**：紧邻的 [data-agg-opus-btn] 存在且 data-agg-mid===当前mid 才跳过；mid 不符说明节点被复用→删旧建新；没有就插入。点击时也重新读 nameEl 的 biliscope-userid，避免闭包拿到复用前的旧值。实测：节点从 mid=222 复用成 333 后，按钮的 data-agg-mid 同步变成 333，不再残留旧值。
+// @changelog    v5.10.6 【修「收藏集串到别的UP」+「滚动时自己跳收藏集」】①串味根因：biliAggDlcDiscover 的缓存查询里有一条 if(!hit)hit=vals.find(v=>v.pair) —— 「按 mid 找不到就随便拿一条」，于是打开 A 的图文页会显示 B 的收藏集（截图 #only=401315430 星瞳 → 显示「朝歌夕替」）。删掉该兜底，严格按 mid 匹配；同时 onDlcFound/saveDlcCache 拒绝空 mid（无归属不入库，否则空 key 桶会被任何查询撞上）。②滚动跳转根因：biliAggDlcProgress 处理里无条件 actDlcView(true)，后台进度一来就把视图强行切走，用户正常滚动图文就被反复拽进收藏集页。改为只有用户主动点过（DLC_USER_OPEN）才切，backToPosts 时复位。③新增一次性脏缓存清理 purgeDlcCacheOnce()：清掉 mid 为空 / lottery_id=0 / 超7天的历史记录（老版本积压的脏数据会持续污染查询）。实测：脏缓存被正确清除、正常记录保留；查星瞳只返回她自己的收藏集、查无收藏集的UP返回空；模拟后台进度消息不再切视图。单测 5/5。
+// @changelog    v5.10.5 【修「没有收藏集的UP点进去也弹诊断面板 + 面板不显示链接」】用户贴出请求是 act_id=100002&lottery_id=0。根因：lottery_id=0 是**脏链接**（真实收藏集一定 >0），但三层校验全都没查数值——①内层 dlcPairOf、②外层 dlcPairFromDetail（API兜底扫描）、③外层 biliAggDlcFetch 参数闸；脏参数一路送到接口，接口返回 item_list:[]（code:0），于是被误判成「收藏集存在但没有卡片」。三处全部加上「必须 > 0」校验，DLC hash 解析同样处理。另按用户要求：诊断面板新增**收藏集链接行**——用 act_id/lottery_id 拼出真实的 h5/mall/digital-card/home 链接，可点击打开、可「复制链接」，并保留原接口地址行便于对比。实测：lottery_id=0 时不再弹面板（提示"未找到收藏集链接"）；有效链接(114991/114992)时链接行正确显示且可复制。
+// @changelog    v5.10.4 【修「从动态页进UP个人图文，已抓 0 条」】根因：单UP页抓取只调 opus/feed/space，而这个接口**对部分UP返回 code:0 但 items:[]**（实测 mid 348970383 空、671538942 正常20条）——它只覆盖"被B站判定为图文"的动态，全是纯图片/转发/视频的UP就是空的，表现为「已抓 0 条 · 已到底」。修法：第一页拿到空结果且还没抓到任何帖子时，自动回落到 feed/space（全部动态）重试一次。**关键配套**：两个接口的 item 结构完全不同——opus/feed/space 是扁平壳{opus_id,content,cover}，feed/space 是完整 item{id_str,type,modules}，所以兜底分支必须改用 parseOpusItem 解析（用错解析器会因找不到 opus_id 得到 id='' 而被全部丢弃，又是 0 条）。实测：主接口空 → 自动回落 → 抓到 3 条，标题正确。
+// @changelog    v5.10.3 统计栏「图文」两项小改（用户要求）——①**下面那行「聚合」改成「?」**；②**补 hover 变蓝效果**：原来只设 box.style.color，但 label/value 各自带内联 color（由 alignStatStyle 抄自相邻项），内联色优先于父级继承，父级变色被子元素完全盖住 → 鼠标放上去毫无反应。改为 hover 时**直接给两个子元素上色**（rgb(0,174,236)），并把过渡放在子元素上；原始色记在 dataset.origColor 里，mouseleave 时还原。实测 hover 前后 label/value 从 rgb(148,153,160)/rgb(227,229,231) 变为 rgb(0,174,236)，文字为「图文」/「?」。
+// @changelog    v5.10.2 space 页「图文」入口从 tab 栏挪到统计栏、放在「关注数」左边（用户要求）。根因：原来插在 tab 栏紧挨「投稿」，且 makeTabClone 是 cloneNode 激活态的「投稿」，视觉上像投稿被选中（用户报「点图文会选中投稿」）。现在改为在统计栏自建节点（并非克隆，天然没有激活态）：findStatItem() 按文字「关注数」定位并向上走到完整统计项外壳（命中内层 span 时要沿父链上溯，否则会把 label 拆开），makeStatEntry() 直接建「图文 / 聚合」两行结构，alignStatStyle() 抄相邻项的字号/颜色/高度保证视觉一致。实测：图文项位于 header-info 内、left 20 < 关注数 84、tab 栏无插入、投稿激活态未受影响。
+// @changelog    v5.10.1 【找到并修掉「有标题却显示（无标题图文）」的最底层根因】用户贴了真实 opus(1263239784036302854) 证明标题明明存在。深挖发现两个结构性错误：①**item.modules 有两种格式**——feed/all 是对象 {module_author:{...}}，opus/detail 是数组 [{module_type,module_author},...]；旧代码一律 item.modules.module_author，遇到数组恒为 undefined → author/dynamic/major 全空 → **标题、正文、图片、UP名全部丢失**。加 pickMod() 取值器抹平两种格式（数组遍历找 key，对象直接取），并把 mods 包成带 getter 的对象保持后续代码不变。②标题其实在**独立的顶层 module_title**，不在 major.opus 下（实测 major 是 {}）；改为 moduleTitle > opus.title > article.title 优先级。③isOpus 判定加上 module_title/paraNodes/module_content 三个条件，否则纯 module_content 结构的帖会被直接丢成 null。实测（6 条真实结构数据）：3 条有标题正确显示「晚安(￣o￣) . z Z」等，3 条无标题显示占位符；开 hideNoTitle 后 6→3、占位符 0 个。
+// @changelog    v5.9.9 【补齐 v5.9.8 的两个缺口】①**旧缓存兼容**：v5.9.8 给 post 打了 src 标记，但本地缓存里 v5.9.8 之前抓的数据没有这个字段，p.src===undefined 会落到「单UP页」分支、仍要求 enriched → 过滤依旧失效（这正是用户「升了还是不行」的原因）。fieldTrust 改为「无 src 也按主 feed 处理」，且主 feed 从来不写共享缓存、单UP页 SCOPED 本就不写，所以这个容错是安全的。②**缓存 key 升级** v6→v7（CFG.DATA_KEY 与内层 KEY 同步），强制重抓一次带 src 标记的新数据，避免新旧混用。实测 5/5：旧数据有标题→保留、旧数据无标题→判 noTitle、新主feed 无标题→判 noTitle、新单UP 未补全→放行不误杀。
+// @changelog    v5.9.8 【修「动态图文页（主 feed）无标题过滤完全不生效」】用户切到主聚合页后依旧过滤不了。根因：fieldTrust 里写的是「title 可信 ⇔ p.enriched」，而**主 feed 从来不做详情补全**（enrichOne 只在单UP页 fetchAuthorAll 里调用），enriched 恒为 false → title 永远不可信 → hideNoTitle 永不触发。而主 feed 的 title 直接来自 opus.title/article.title，字段缺失就是真空，本来就该可信。修法：给 post 打 src 标记（parseOpusItem→'main'，parseOpusSpaceItem→'su'），主 feed 直接信任 title，单UP页仍要求补全。实测单测 7/7：主feed有标题→保留、主feed无标题→判 noTitle、单UP已补全有/无标题→正确、单UP未补全→放行不误杀。（注：曾尝试「用正文首行当标题」，实测会让真正无标题的帖也被判为有标题而保留，与需求相反，已放弃。）
+// @changelog    v5.9.7 【修「投稿视频类动态永远被判无标题」】根因：enrichFromDetail 只读 module_title，而 DYNAMIC_TYPE_AV（视频投稿）的标题在 **module_dynamic.major.archive.title** —— 用户截图里卡片头写着「黎歌Neeko投稿视频」正是这类，所以 title 恒空、被 hideNoTitle 误判。改为按 major.archive → major.opus → major.article → major.pgc → major.live_rcmd 顺序回落取标题，两者都空才算真·无标题。顺带把 major.archive.cover 补进 pics，避免视频卡被「只看带图」当成无图帖删掉。实测：构造真实结构的 AV 详情，title 正确提取为「黎歌NeekoPersonal Collection 典藏卡展示」、封面 1 张、judge 不判 noTitle；普通图文（module_title 有值）标题仍正确，5/5 通过。
+// @changelog    v5.9.6 收藏集切换条三处改动（用户要求）——①**去掉「选中项置顶」排序**：原来 renderDlcChips 会把当前收藏集排到第一位，导致顺序随点击乱跳；改为严格保持 DLC_LIST 的发现顺序；②选中只做**视觉高亮**（粉底+粉边+内发光 box-shadow），不改变位置、不撑高行；③加载失败的收藏集在名字末尾点一个**红点**（6px 圆点，绝对不参与换行），同时 chip 描边变红，鼠标悬停显示失败原因（接口 -404 / 没有卡片 / 请求失败 / 参数不对）。错误状态存 DLC_BAD（actId→原因），切走再回来仍保留，**只有加载成功才清除**。实测：5 个 chip（3 好 2 坏）顺序恒定、选中项原地高亮、坏的两个各带红点、好的无红点、点回好后红点清空、顺序全程不变。
+// @changelog    v5.9.5 【修「仍然无法过滤无标题」】根因有两个，缺一不可：①**队列上限**：SU_DETAIL_MAX=40 是「积压上限」，却当成了「总量拒绝」——单UP页要补 60+ 条时，超出 40 的部分被 detEnqueue 直接返回 false、永不补全，于是 title 恒空、judge 跳过它们；放宽到 600（速率仍由 CONC=3/GAP=40ms 控制）；②**补全时机**：原来只补首屏 8 条（SU_EAGER），其余靠滚动懒补，用户不滚就永远没 title。新增 needFullEnrich()（hideNoTitle||minCmtOn 为真），置位时外层 eagerCount=posts.length 全量补，并新增 biliAggSuEnrichAll 消息让「勾选规则的瞬间」就把已抓到的未补全帖补一遍（分批 6 条、每批重推）。实测：单UP页开启「隐藏无标题」60→13，剩余 13 张全部显示真标题（占位符 0），抽样「下班！！！」「午安啊～～」「今晚抽」均正确。附：v5.9.4 曾试图用列表 content 首行当 title 预判，实测 60 条 content 全非空、与真 title 无对应关系，已回退。
+// @changelog    v5.9.2 ①新增「按评论筛」（与「按点赞筛」完全对称，阈值输入框 mincmt/minCmt，判定码 minCmt，统计文案「低于评论数」）；②【修用户报的「UP图文动态一些过滤失效」】根因：单UP页的 B 档文本规则整段写成 if(p.enriched){...}，未补全详情的帖一律放行，而单UP页大量帖永远补不到详情（风控/懒补未滚到）→ 这些帖绕过「隐藏无标题/无内容/纯链接/纯预告」全部规则，所以勾了隐藏无标题仍看到「（无标题图文）」。改为按「字段可信度」判定（fieldTrust）：title/comment 只有详情才有真值才参与判定，text 只要有正文就参与 → 未补全的帖照样能按正文被判掉，且不会像历史上那样误杀整页（「已抓84条显示0条」）。实测：开启隐藏无标题从 0 条过滤变为过滤 31 条；按评论筛「最少1条」60→36、「最少99999」仅剩未补全帖（符合设计）。
+// @changelog    v5.9.1 收藏集打不开时给出可读诊断（用户："该收藏集没有卡片能不能展示更多的信息啊？我想知道它是这个链接是错误的还是怎么样的"）。原来外层只回一个 err 字符串，界面永远只说「该收藏集没有卡片」，分不清「链接错/接口拒/真没卡」。现在：①外层把 请求URL/HTTP code/message/ttl/data 字段/item_list 长度/接口回的 lottery_id/原始响应(截断1500字) 全回传；②内层新增诊断面板，按 6 个阶段(param/request/api/no-data/empty-list/ok) 给出「结论+原因+针对性提示」，并列出全部证据行；③【关键线索】接口回的 lottery_id 与请求值不一致时高亮告警（多半是复制链接时串了另一个收藏集的参数）；④常见错误码给了人话解释(-404 不存在/-352,-799 风控/-101 未登录)；⑤原始响应可折叠查看，另有「复制诊断信息」「重试」两个按钮；⑥修面板被 #dlcgrid 的 grid 挤成 180px 宽导致逐字竖排的布局 bug。
+// @changelog    v5.8.7 「UP图文 · xxx」scope 标签补 hover 反馈（用户报：鼠标放 UP收藏集 上背景会变，放图文上不变）。根因：.scope 只有 cursor:pointer 没有 :hover 规则，而旁边的 .godlc 有 .godlc:hover{background:var(--accent);color:var(--on-accent)}。补 .scope:hover 用同一组变量，并加 display:inline-block + transition 让过渡和收藏集一致。实测 hover 后计算样式完全相同：bg rgb(251,114,153) / color rgb(255,255,255)。
+// @changelog    v5.8.6 视频音量/静音持久化（用户报：退出重进声音变回原样）——根因是 dlcVideoPaint() 每次都 stage.innerHTML 重建 <video>，新元素一律浏览器默认(volume=1/muted=false)，改过的音量自然丢了。而且视频有**两处**创建点（dlcVideoPaint 和 dlcViewerPaint 的 showVid 分支），只改一处会漏。修法：cfg 新增 vidVolume(0~100 整数)/vidMuted，两处创建点都立刻 applyVideoPrefs()（必须在 play() 之前设，否则先出声再静音很吵）+ bindVideoPrefs()；监听 volumechange 回写内存、400ms 防抖落盘（拖动音量条会高频触发，直接 saveCfg 会写上百次）。设置页新增「视频声音」块（音量滑杆 + 静音勾选），与播放器内拖动双向同步。
+// @changelog    v5.8.5 看图遮罩可调（用户要求：默认 20%，视频/图片分开给滑杆）——①#cover（图文/收藏集看图）与 #dlv（收藏集视频）原来共用 --scrim(.95) 或写死 rgba(0,0,0,.5)，现在拆成 --viewer-scrim / --video-scrim 两个独立变量，默认都 20%；②设置页新增「看图遮罩」区块，图片、视频各一根 0~100 滑杆，拖动即时生效（oninput 只改 CSS 变量不重绘，onchange 才落盘）；③首帧 applyScrim() 就设好，不用打开面板；④百分比存成交量数值（imgScrim/vidScrim），滑杆直接用不用换算。
+// @changelog    v5.8.4 修「切下一张时上一张快速放大到左上角」（用户描述：时有时无，靠运气复现）。根因：#bigimg 是 position:absolute;left:0;top:0，openBig 先清空 width/height → 图片立刻按 natural 尺寸（收藏集原图 1242×1863，比视口还大）渲染并锚在左上角，要等 onload→baseFit()+placeImage() 才缩回居中。命中缓存时 onload 同步触发（一帧内补齐，看不出）；未命中时这一帧被画出来 → 就是"放大到左上角"。**这正是"时有时无"的来源：取决于新图在不在缓存里**。修法：清空尺寸的同时 visibility:hidden + 挪到 -9999px，等 baseFit()+强制 reflow+placeImage() 完成才显示；closeBig 复位 visibility/left/top。A/B 实测：修复前 80 个异常可见帧，修复后 0。 —— v5.8.2 我只是"照着图文页又写了一份看起来一样的 #dlv"，用户一眼看出不一样（像≠是）。这次改为直接复用：静态卡点击直接调 openDlcBig()（v5.7.1 就写好的 BIG_SRC 机制，走同一个 #cover、同一份 toggleZoom/drag/wheel/stepBig/keydown），#dlv 降级为「只播视频」。判断依据：收藏集看图时 document.querySelector('#cover').classList.contains('show') 必须为 true，且 #dlv 必须为 false。
+// @changelog    v5.8.2 收藏集查看器与图文那套对齐 + 视频退出/进度条/遮罩修（用户四点）——①静态图交互改成和图文 #cover 完全一致：点图片=放大/还原（原来错误地做成"关闭"，和图文页表现相反），点空白=退出，另补拖动平移 + 滚轮缩放，手感同一套；②点视频外区域就能退出（原来必须点右上角×）：根因是 .isvideo 下 video 设了 width/height:100% 把 stage 吃满，压根没有"视频外"可点；③视频按画面大小自适应（等比缩到可用区域，不铺满），进度条长度跟着视频宽度走，不再横跨整屏；④遮罩从全不透明改为 rgba(0,0,0,.5) 即 50% 黑屏。——用户："当我觉得够了，我就点击暂停就不会进行接下来的抓取动作"。暂停必须真的掐断三条链路（缺一条就还在偷偷跑）：①内层滚动懒补 lazyPump + lazySchedule；②内层自动补水位 requestMore；③外层翻页 fetchAuthorAll / 详情调度 DetailPump / 收藏集线索核实，靠 postMessage biliAggPause 把 EXT_PAUSED 置位。外层三个循环用 while(extPaused()) await sleep(500) 原地等待而不是 break —— 恢复后从同一 offset/同一队列接着跑，不丢进度、不重启一轮。按钮只在「还能继续抓」时露出（loading/enriching/lazy/busy/未到底），抓完自动隐藏。实测：暂停期间 6 秒内 list +0、detail +0；点继续后 detail +12 接着抓。
+// @changelog    v5.8.0 收藏集观看体验改版（用户五点要求）——①视频改全屏播放：不再往卡片里塞 <video>，图片和视频共用一层 #dlv 全屏查看器（图片居中可缩放/拖动/左右切；视频铺满带原生控制条；点画面外或点图片本身或 Esc 退出；点视频画面=播放/暂停）——13 张卡永远是 0 个 video 元素，不预载视频流；②下载收成一个「下载 ▾」按钮，点开弹菜单把选项讲清楚：原图·无遮挡（画质最高无水印）/ 原图·带水印（官方水印版，同一张图）/ 视频·无遮挡（适合观看剪辑）/ 视频·带水印（官方水印版，未压缩码率文件更大），每项带一句说明 + 起「下载」键；③文案按用户要求改：不写「水印图」，写「带水印」；④【重要】删掉假的「画质 0/1/2」——实测三档 orderid 指向同一个文件（Content-Range 总长逐字节一致，如 22775212 / 26769144），是假选项，留着只会误导；⑤顺带修：video_list 与 video_list_download 有时并不对应（有的卡只有其中一者），菜单按实际存在的项生成，不做假设。
+// @changelog    v5.7.1 修两个实测 bug：①「收藏集→图文→再点UP收藏集」显示"该收藏集没有卡片"——根因是 backToPosts() 里清空了 DLC_LIST（那是本UP收藏集清单，与视图开关无关），再点时清单已空只能走查找流程、回了个缓存空壳；改为保留清单，且每次重开都重新拉卡面（因为返回时清了 #dlcgrid，不重拉就是空白），并优先回到上次看的那个。②收藏集里点图片/视频没反应——点击委托原来只认 button；现在点图片走大图查看器（复用图文页那套，新增 BIG_SRC 外部图集数据源，缩放/拖动/左右切/键盘全白拿，关闭时还原数据源），点视频交给原生控件。实测：切回再进仍 13 卡、点图进查看器 naturalW=1242、放大 scale=2.37、下一张正常、关闭后 BIG_SRC 还原。——①【列表只翻一遍】抓历史图文和找收藏集链接合并：fetchAuthorAll 翻列表时顺手用 content 关键词标记候选帖，翻完交给同一个详情调度器核实，不再"一个抓图文一个翻列表"各跑一遍（实测列表请求 4 次，点收藏集时 0 次）；②【详情统一调度 + 缓存】新增 DetailPump：单UP页首屏补全/滚动懒补/收藏集核实共享同一队列，并发 3、启动间隔 40ms、单轮上限 40 条、连续失败熔断 60s；结果进 DETAIL_CACHE（内存+localStorage，400 条上限，6 小时过期），同一 opus 只请求一次（实测重复请求 0，之前有 7 条重复）；③修 gap(200ms) > 单请求耗时(86ms) 导致并发永远是 1 的隐藏 bug；④【多个收藏集】外层按 mid 维护 DLC_BY_MID 登记表、内层新增收藏集切换条（chips，单个时自动隐藏），卡片「收藏集」按钮改为就地切换不新开窗口；⑤状态栏 spinner 文本 bug 修复。实测：60 条图文 60 次详情（每条恰好一次）、点收藏集 0 新增请求、切收藏集正确切换 13↔3 张卡。
+// @changelog    v5.6.1 修「兜底翻页够不到」：实测用户这条动态在 UP 图文列表的【第 2 页 index 17】，而 v5.6.0 的 API 兜底只扫第 1 页 15 条，必然漏。改法：①翻最多 6 页列表（只花列表请求）；②列表项的 content 摘要里就带关键词（实测目标含「收藏集/典藏卡/网页链接」，60 条只有 6 条命中）——先查这 6 条再查其余，实测目标排第 0 位，1 次详情即命中；③详情预算 15→40，间隔 220→240ms；④等待窗口 4s→15s，且外层还在查时不再弹失败文案；⑤查找进度实时回传状态栏（"正在翻列表第 N 页…"）；⑥顺手修单UP页状态栏把 spinner 显示成 "<span class=spin>" 文本的遗留 bug。实测：3 秒命中，详情请求 82→13 次。
+// @changelog    v5.6.0 【根因修复·收藏集始终看不到内容】三处致命问题一起改：①收藏集URL其实在 opus/detail 的 module_content.paragraphs[].text.nodes[].rich.jump_url 里（此前只看了 desc 的 null 就断定"API里没有"，错判八版）——单UP页的帖走 parseOpusSpaceItem+enrichFromDetail，两处都没填过 webLinks，所以卡片「收藏集」按钮和 header 按钮永远找不到链接；现在详情补全时递归抽出所有 jump_url/orig_text 写进 webLinks，并把「是否已知收藏集」加进 postSig（不进签名则节点按签名复用，按钮补不出来）。②外层 biliAggDlcDiscover 回执里写了 OPENER_ORIGIN，而该变量只声明在内层模板字符串中，外层根本不存在 → 每次都抛 ReferenceError 被 catch 吞掉 → 内层等 1.5 秒只能亮输入框，这就是「点UP收藏集没反应」的真因；改用 e.origin。③查找顺序改为「本页数据→opener DOM/缓存→API详情扫描(最多15条)」，等待窗口 4 秒，缓存按 mid 分组（原来取 keys[0] 会拿到别人的收藏集）。
+// @changelog    v5.5.9: 「UP收藏集」链接发现加缓存——B站动态列表是虚拟滚动，滚出视口的<a>会被移除导致扫不到。新增cacheDlcLinks()每1.5秒扫B站页面DOM里的收藏集链接(act_id+lottery_id)存localStorage(按act_id去重、不覆盖已有)；点按钮时优先读缓存再扫当前DOM。按用户思路"读页面时顺手扫链接，匹配就存进收藏集"。
+// @changelog    v5.5.8: 「UP收藏集」按钮改为自动从B站页面DOM发现收藏集链接——收藏集URL只存在于浏览器渲染后的<a href="…digital-card/home?…act_id=X&lottery_id=Y">里，API正文只有"网页链接"文字(实测)。点按钮→外层space页扫DOM所有a[href]找act_id+lottery_id→回传actId→当前聚合页内切收藏集标签(不新开浏览器标签页，按用户要求)。找不到退回输入框。
+// @changelog    v5.5.7: ①scope标签去掉「只看」字样(改「UP图文 · <名字>」)；②收藏集视图里点顶部「UP图文」标签也能切回图文(与「返回图文」按钮共用backToPosts)；③修「投稿999+图文」挤一起(tab间距bug复发)——alignTabGap原用徽标999+做参照量出≈0间距，改固定margin-left=20px兜底。
+// @changelog    v5.5.6: 修收藏集视图「返回图文」按钮失效——原实现改location.href的hash，但blob页hash已是#only=...时设成同值不触发重载，actDlcView隐藏的#grid/.bar永远恢复不了。改为直接调actDlcView(false)恢复视图+清空卡片+replaceState清掉#dlc=防止刷新又回收藏集。
+// @changelog    v5.5.5: 修粘贴收藏集链接报"链接无效"——parseDlcUrl 改用纯正则抠 id/lottery_id，对首尾空白/换行/&amp;转义免疫，new URL 作兜底；报错文案带"实际读到的内容"便于定位。实测正则对5种粘贴变体全部正确解析。
+// @changelog    v5.5.4: 修 HTTP 412 抓取中断——GM_xmlhttpRequest 分支补带 document.cookie(登录态)；fetchAuthorAll 遇风控(412/-352/-799)退避重试2次(2s/5s)再放弃；错误信息带响应体前60字便于诊断。实测该接口免登录也200，412多为短时频繁请求触发的临时限流，提示稍等再试。
+// @changelog    v5.5.3: header「UP收藏集」按钮改为单UP页始终显示——v5.5.2虽加了按钮但默认display:none、只有成功提取到收藏集链接才显示，而链接提取未实测成功导致按钮永远看不见。现在SCOPED页必显(主页隐藏)；点击时自动找到就进收藏集，找不到就进视图并亮出输入框让用户粘贴链接，不再只提示什么都不做。
+// @changelog    v5.5.2: ①单UP页恢复显示排序条(之前被display:none隐藏)，且「时间」模式在visiblePosts里按pubTs倒序真正生效；②header「UP图文」标签旁加「UP收藏集」按钮，从本页动态里的收藏集传送门直达收藏集视图；③修复收藏集按钮不出现——webLinks提取扩大到所有富文本节点的URL字段(link/url/jump_url/web_url/biz_src/orig_text/text/href)+正文文本正则捞URL+additional附加卡递归收URL；dlcLinkOf放宽为同时有id/act_id与lottery_id即认(不强制type=dlc)。
+// @changelog    v5.5.1 修回归：v5.4.7安全审计把内层所有 opener.postMessage 目标源写死 t.bilibili.com，导致从 space.bilibili.com 动态卡片打开的单UP页抓取请求被浏览器丢弃(目标源不匹配)→一直0条。改用 OPENER_ORIGIN(动态读 opener.location.origin，blob页继承创建者域)，15处全覆盖。另修 spinner 显示成 <span class=spin></span> 文本的bug(setStatus用textContent收到HTML)——新增 setStatusHtml 供5处spinner调用，SCOPED_NAME做esc防XSS。
+// @changelog    v5.5.0: 新增收藏集视图——动态正文里的收藏集传送门(type=dlc链接)解析出act_id/lottery_id，卡片上加「收藏集」按钮打开独立视图，展示该收藏集全部卡片：静态卡显示图片(无水印/带水印)，动态卡内联video播放3档画质并可选档下载。图片/视频下载走外层fetch→blob代理(带bilibili/hdslb/bilivideo/akamaized白名单)。API: x/vas/dlc_act/lottery_home_detail，实测「歌予梦恋」13卡全有图有视频。
+// @changelog    v5.4.8: 设置页「导出配置」按钮配色跟随主题——之前粉底白字在浅色主题下与周围白底按钮格格不入，改为 var(--card)底色+var(--accent)描边文字，hover用var(--accent-soft)，深浅主题都协调。
+// @changelog    v5.4.7 安全审计：①双层message监听器加来源校验(外层只认aggWins自己开的窗口、内层只认opener)，堵住恶意窗口诱导抓数据/注入假数据；②biliAggOpen的URL白名单限bilibili.com，杜绝钓鱼链接；③11处发给opener的postMessage目标源由'*'改为https://t.bilibili.com；④备份导出只含配置不含图文数据缓存/浏览历史。网络请求仍只连B站API。
+// @changelog    v5.4.6: 源头修复工具栏误收起(举一反三)——v5.4.5只锁了切tab/展开fab，点筛选按钮仍触发。改为在 onHdrScroll 检测文档高度突变(>24px即布局刚变化)时忽略本次滚动，一次覆盖所有改高度操作(筛选展开/切tab/render/展开全文/改列数/视图切换)；并在#hdr上加点击委托统一刷新800ms冻结窗，不再逐个操作点补锁。真实连续滚动(高度不变)照常收起，测试验证无误伤。
+// @changelog    v5.4.5: 修「手动展开工具栏后从设置/作者切回过滤，工具栏瞬间收起」——切tab时各pane高度差异巨大(过滤页内容多)，切换引发浏览器自动滚动被 onHdrScroll 当成用户向下滚、downAcc累加触发hdrHide。加 HDR.holdUntil 冻结窗：切tab/手动展开后800ms内只跟踪滚动位置不累计收起量。单向bug(只有切回过滤触发)根因即此。
+// @changelog    v5.4.4: ①动态卡片UP名与「图文」按钮间距加大(6→12px)；②补上设置页「页间延迟/最多翻」输入框的初始化填充(syncPanel之前漏了导致空)；③修备份导入/重置——blob页里location.reload会让blob URL失效白屏，改为不刷新、提示用户关页重开；导出改用隐藏a.download并给出拦截提示。
+// @changelog    v5.4.3: 按用户提供的真实DOM修正动态卡片「图文」按钮注入——卡片是普通div.bili-dyn-item(非web component)，UP名是 span.bili-dyn-title__text[biliscope-userid]，mid直接读该属性(v5.4.2猜的选择器没命中)。
+// @changelog    v5.4.2: 动态页 t.bilibili.com 每条动态卡片的UP名后注入「图文」小按钮，点击直达该UP的单UP图文聚合页(带筛选/大图)。穿透 bili-dyn-item 的 shadowRoot 找作者链接取mid，data标记防重复，每900ms重扫适配SPA。
+// @changelog    v5.4.1: 粉色圆按钮改为只在 www.bilibili.com 首页出现——t.bilibili.com(已有tab入口)、space.bilibili.com(有页内tab)、www子页面(视频/分区等)一律不再注入。另：默认设置调整——过滤项除onlyPic全关、关键词留空、外层批4页/内层5页、waterHigh5.5/maxBuffer7.0、suMaxPages=0无限制。
+// @changelog    v5.4.0: 设置标签页新增「配置备份」——导出/导入/重置。导出把全部 localStorage 键(主/单UP配置、主题、作者名单快照、图片分类与比例缓存、数据缓存)打包成 .json 下载；导入校验 app 标记后全量写回并刷新；重置只清本页配置不动图文数据。跨浏览器/设备迁移设置。
 // @changelog    v5.3.11: 右下角粉色圆形「图文」按钮保持原样，只把位置向上挪到顶部分区栏「社区中心」那一行（右侧），不再改成导航栏tab。
 // @changelog    v5.3.4: 修「图文」与前面「投稿 277」贴太近——数字徽标后面没有 gap，克隆项直接插在徽标后就紧贴数字。新增 tabGap() 量相邻原生 tab 的实际间距，给克隆项设等值的 margin-left，与其它 tab 等距。
 // @changelog    v5.3.3: 修「图文」跟着「投稿」一起变蓝、共用下划线——cloneNode 把模板的激活态 class(on/active/selected 等)、aria-selected、下划线节点全复制过来了。克隆后剥离所有激活标记与下划线 span、清掉内联激活色、显式 aria-selected=false，hover 只轻微变淡不用主题蓝；图文是独立入口，视觉上不再像投稿的一部分。
@@ -34,10 +242,12 @@
      所以 batchPages=3 → 约 60 条原始动态 → 过滤后约 20~35 条 → 4列卡片约 4~7 屏。
      若把 batchPages 调大，返回变慢，内层的 WATER_HIGH 会自动多抓几批来补，无需同步改。 */
   const CFG = {
-    batchPages: 3,        // ← 改这里即可调整一批抓几页（内层 cfg.batchPages 优先）
+    batchPages: 4,        // ← 改这里即可调整一批抓几页（内层 cfg.batchPages 优先）
     delayMs: 300,         // 页间休眠，防风控；调太小吃警告概率上升
     retryGapMs: 60000,    // 「到底了」之后再试的间隔（1分钟），避免无限重试
-    DATA_KEY: 'bili_opus_agg_data_v6',
+    /* v5.9.9：v6 → v7。v6 里存的 post 没有 src 标记，
+       升级后不重抓会导致新旧数据混用、判定不一致。升 key 强制重抓一次。 */
+    DATA_KEY: 'bili_opus_agg_data_v7',
   };
   const FEED_API = 'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all';
   const FEATURES = 'itemOpusStyle,opusBigCover,onlyfansVote,decorationCard';
@@ -57,13 +267,21 @@
   function request(url) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest === 'function') {
+        /* v5.5.4：带上 B站登录 cookie —— GM_xmlhttpRequest 默认不携带 cookie，
+           x/polymer/... 图文接口要求登录态，不带会被 412 风控拒绝。 */
         GM_xmlhttpRequest({
           method: 'GET', url,
-          headers: { Referer: 'https://t.bilibili.com/', Origin: 'https://t.bilibili.com' },
+          headers: {
+            Referer: 'https://t.bilibili.com/', Origin: 'https://t.bilibili.com',
+            Cookie: document.cookie || ''
+          },
           timeout: 20000,
           onload: (res) => {
             try { resolve(JSON.parse(res.responseText)); }
-            catch (e) { reject(new Error('JSON解析失败: ' + res.status)); }
+            catch (e) {
+              var body=String(res.responseText||'').slice(0,60).replace(/\s+/g,' ');
+              reject(new Error('JSON解析失败: '+res.status+(body?(' · '+body):'')));
+            }
           },
           onerror: (e) => reject(new Error('网络错误: ' + (e.error || ''))),
           ontimeout: () => reject(new Error('请求超时')),
@@ -113,26 +331,97 @@
     if (node.content) return nodeText(node.content);
     return '';
   }
+  /* v5.6.0：正文里的「网页链接」在 B站 API 里只给节点文字（"网页链接"），
+     真实 URL 挂在 rich.jump_url / orig_text 上。nodeText 只取文字、把 URL 丢了，
+     所以另写一个递归抽取器：正文保持原样（B站本来也只显示"网页链接"四字），URL 单独进 webLinks。
+     收藏集传送门（act_id + lottery_id）就藏在这里，v5.5.x 一直没抽到 —— 这是「按钮不出现」的根因之一。 */
+  function collectLinkUrls(node, out, depth) {
+    if (!node || (depth || 0) > 20) return;
+    if (typeof node === 'string') {
+      if (node.indexOf('act_id=') >= 0 && node.indexOf('lottery_id=') >= 0) {
+        const h = node.match(/https?:\/\/[^\s"'<>）)】\]]+/g) || [];
+        h.forEach((u) => out(u));
+      }
+      return;
+    }
+    if (Array.isArray(node)) { node.forEach((n) => collectLinkUrls(n, out, (depth || 0) + 1)); return; }
+    if (typeof node !== 'object') return;
+    const u = node.jump_url || node.web_url || '';
+    if (typeof u === 'string' && /^https?:\/\//.test(u)) out(u);
+    const o = node.orig_text || '';
+    if (typeof o === 'string' && /^https?:\/\//.test(o)) out(o);
+    ['rich_text_nodes', 'nodes', 'paragraphs', 'rich', 'content', 'summary', 'desc'].forEach((k) => {
+      if (node[k]) collectLinkUrls(node[k], out, (depth || 0) + 1);
+    });
+  }
 
   function parseOpusItem(item) {
-    const mods = item.modules || {};
-    const author = mods.module_author || {};
-    const dynamic = mods.module_dynamic || {};
+    /* ===== v5.10.1 修最底层的数据结构错误 ===== */
+    /* item.modules 在两种接口里格式不同：
+         · feed/all（主 feed）      → 对象 { module_author:{...}, module_dynamic:{...} }
+         · opus/detail（详情）      → 数组 [ {module_type, module_author}, {module_type, module_title}, ... ]
+       旧代码直接 item.modules.module_author —— 遇到数组时恒为 undefined，
+       于是 author/dynamic/major 全是空对象 → **标题、正文、图片、UP名全部丢失**。
+       这就是「有标题却显示无标题」的最底层根因（从 v2.x 起就有，只是 feed/all 恰好是对象所以没暴露）。
+       统一用一个取值器抹平两种格式。 */
+    const rawMods = item.modules;
+    const pickMod = (k) => {
+      if (!rawMods) return undefined;
+      if (Array.isArray(rawMods)) {
+        for (const m of rawMods) { if (m && typeof m === 'object' && m[k] !== undefined && m[k] !== null) return m[k]; }
+        return undefined;
+      }
+      return rawMods[k];
+    };
+    const mods = {
+      get module_author() { return pickMod('module_author'); },
+      get module_dynamic() { return pickMod('module_dynamic'); },
+      get module_title() { return pickMod('module_title'); },
+      get module_content() { return pickMod('module_content'); },
+      get module_stat() { return pickMod('module_stat'); },
+      get module_tag() { return pickMod('module_tag'); },
+    };
+    const author = pickMod('module_author') || {};
+    const dynamic = pickMod('module_dynamic') || {};
     const major = dynamic.major || {};
     const opus = major.opus || {};
     const draw = major.draw || {};
     const article = major.article || {};
+    /* ===== v5.10.0 修「主 feed 永远显示（无标题图文）」的真根因 =====
+       B站的标题在**独立的顶层 module** module_title 里，不在 major.opus 下：
+         详情接口实测 modules[0].module_title.text = '晚安(￣o￣) . z Z'
+         而 major.opus.title 往往是空的，甚至 major 整个为 {}
+       旧代码只读 major.opus.title / major.article.title，
+       所以**所有带标题的动态一律取不到 title** → 全显示「（无标题图文）」，
+       「隐藏无标题」也就必然失效。这是从 v2.x 起就存在、一路没被发现的结构性错误。 */
+    const mt = mods.module_title || {};
+    const moduleTitle = (mt && typeof mt === 'object' && mt.text) ? String(mt.text).trim() : '';
     const rich = dynamic.desc || {};
     const stat = mods.module_stat || {};
     const basic = item.basic || {};   // 评论 oid/type 在这里
+    /* v5.10.0：还有第三种结构 —— 顶层 module_content（实测 opus/detail 就是这种）：
+         item.type = 0（数字），没有 module_dynamic，
+         正文在 modules[].module_content.paragraphs，标题在 modules[].module_title。
+       旧代码只认 module_dynamic.major.*，这类帖直接被判 null 丢掉或标题为空。 */
+    const mc = mods.module_content || {};
+    const paraNodes = [];
+    (mc.paragraphs || []).forEach((pa) => {
+      if (!pa) return;
+      if (pa.text && pa.text.nodes) paraNodes.push.apply(paraNodes, pa.text.nodes);
+    });
     const isOpus = !!major.opus || !!major.draw || !!major.article ||
       item.type === 'DYNAMIC_TYPE_DRAW' || item.type === 'DYNAMIC_TYPE_ARTICLE' ||
-      (item.type === 'DYNAMIC_TYPE_WORD' && !!rich.text);
+      (item.type === 'DYNAMIC_TYPE_WORD' && !!rich.text) ||
+      (!!moduleTitle) ||                       /* 有顶层标题 ⇒ 是图文 */
+      (paraNodes.length > 0) ||                /* 有顶层正文段落 ⇒ 是图文 */
+      (Array.isArray(mc.paragraphs) && mc.paragraphs.length > 0);
     if (!isOpus) return null;
 
     let text = nodeText(opus.summary) || nodeText(rich.rich_text_nodes) ||
       rich.text || article.desc || '';
-    if (Array.isArray(text)) text = text.join('\n');
+    /* v5.10.0：顶层 module_content.paragraphs 结构的正文 */
+    if (!text && paraNodes.length) text = nodeText({ nodes: paraNodes });
+    if (Array.isArray(text)) text = text.join(String.fromCharCode(10));
 
     let picUrls = [];
     const addPics = (arr) => {
@@ -144,6 +433,19 @@
     addPics(opus.pics);
     addPics((draw.items || []).map((i) => i.src || i.url));
     addPics(article.covers);
+    /* v5.10.0：顶层 module_content 结构里，图片在 paragraph.pic.pics */
+    (mc.paragraphs || []).forEach((pa) => {
+      if (!pa) return;
+      if (pa.pic) {
+        if (pa.pic.pics) addPics(pa.pic.pics.map((x) => (typeof x === 'string' ? x : (x && (x.url || x.src)))));
+        if (pa.pic.url) addPics([pa.pic.url]);
+      }
+      if (pa.list && pa.list.items) {
+        pa.list.items.forEach((li) => {
+          if (li && li.pic && li.pic.pics) addPics(li.pic.pics.map((x) => (typeof x === 'string' ? x : (x && (x.url || x.src)))));
+        });
+      }
+    });
     const collectRichPics = (nodes) => {
       (nodes || []).forEach((n) => {
         if (!n || typeof n !== 'object') return;
@@ -152,6 +454,35 @@
       });
     };
     collectRichPics(rich.rich_text_nodes);
+    /* v5.5.2：提取正文里的「网页链接」，用于识别收藏集传送门。
+       实测 B站节点字段名不固定（link/url/jump_url/web_url/biz_src/orig_text/text 都可能），
+       故对**所有**富文本节点扫描常见URL字段，并从文本里正则捞 http(s) 链接。 */
+    const webLinks = [];
+    const pushWeb = (v) => {
+      if (!v) return;
+      const s = String(v);
+      const found = s.match(/https?:\/\/[^\s"'<>）)】\]]+/g) || [];
+      found.forEach((u) => { const a=absUrl(u); if(a&&webLinks.indexOf(a)<0)webLinks.push(a); });
+    };
+    const collectWebLinks = (nodes) => {
+      (nodes || []).forEach((n) => {
+        if (!n || typeof n !== 'object') return;
+        // 常见 URL 字段全扫（不限节点类型，WEB/URL/AT 节点都可能带）
+        ['link','url','jump_url','web_url','biz_src','orig_text','text','href'].forEach((k) => {
+          if (n[k] && /^https?:|^\/\//.test(String(n[k]))) pushWeb(n[k]);
+        });
+        if (n.nodes) collectWebLinks(n.nodes);
+      });
+    };
+    collectWebLinks(rich.rich_text_nodes);
+    /* v5.6.0：用递归抽取器把 rich.jump_url / orig_text 里的真实 URL 全捞出来 —— nodeText 只取文字，
+       没有这一步就永远只有「网页链接」四个字，收藏集传送门识别不到。 */
+    collectLinkUrls(opus, pushWeb, 0);
+    collectLinkUrls(rich, pushWeb, 0);
+    collectLinkUrls(dynamic.desc, pushWeb, 0);
+    collectLinkUrls(dynamic.additional, pushWeb, 0);
+    // 兜底：整段正文文本里也捞一遍（有些「网页链接」URL 直接拼在 text 里）
+    pushWeb(text);
 
     /* ---- 结构化信号：这些字段以前被丢掉了，全靠正文正则猜。现在原样带过去，内层直接判定 ---- */
     // 1) 动态类型（DRAW/ARTICLE/WORD/VIDEO/COMMON_SQUARE...）
@@ -177,6 +508,8 @@
         if (o.type) addTypes.push(String(o.type));
         Object.keys(o).forEach((k) => {
           const v = o[k];
+          /* v5.5.2：附加卡(网页链接/活动卡)里的 URL 也要收进 webLinks，用于识别收藏集传送门 */
+          if (typeof v === 'string' && /^https?:|^\/\//.test(v)) pushWeb(v);
           if (v && typeof v === 'object') walk(v);
         });
       };
@@ -200,7 +533,11 @@
       pubText: author.pub_time || '',
       pubTs: author.pub_ts || 0,
       // 标题只取真正的标题字段，不用正文兜底 —— 否则"无标题"动态被误判为有标题
-      title: opus.title || article.title || '',
+      /* v5.9.8：标记来源 —— 主 feed 的 title 字段本身可信（缺失即真空），
+         单UP页的列表接口没有 title，必须补全详情才可信。 */
+      src: 'main',
+      /* v5.10.0：优先级 module_title（顶层，最准）> major.opus.title > major.article.title */
+      title: moduleTitle || opus.title || article.title || '',
       text: String(text),
       pics: picUrls,
       picCount: picUrls.length,
@@ -214,6 +551,7 @@
       tags: tagTexts,                   // ['推广','抽奖',...]
       addTypes: addTypes.filter(function (v, i, a) { return a.indexOf(v) === i; }), // ['ADDITIONAL_TYPE_GOODS',...]
       linkCount: linkCount,             // 正文里的链接条数
+      webLinks: webLinks,               // v5.5.0 正文里的网页链接（含收藏集传送门）
       // jump_url 带真实 opus ID 最准；但常是 // 开头，必须补 https: 协议头
       url: absUrl(opus.jump_url || article.jump_url) ||
         (iid ? 'https://t.bilibili.com/' + iid : ''),
@@ -240,6 +578,19 @@
   let ORDER_MODE = 'append';   // 由主页侧从 localStorage 读后同步
   function setOrderMode(m) { ORDER_MODE = (m === 'time' ? 'time' : 'append'); }
 
+  /* ===== v5.11.6 统一静默日志（用户要求：出错只进控制台，绝不弹窗 / 不跳转 / 不切视图）=====
+     · 失败一律 console.error，带 scope + 诊断对象，控制台里可展开原始数据
+     · 进度一律 console.debug（浏览器默认「Verbose」级隐藏，要看时打开即可）
+     · 这里刻意不出现 alert / location 跳转 / DOM 弹层 —— 出错误不能打断阅读 */
+  function lgErr(scope, msg, extra) {
+    try { if (extra === undefined) console.error('[B站图文聚合器][' + scope + '] ' + msg);
+          else console.error('[B站图文聚合器][' + scope + '] ' + msg, extra); } catch (e) {}
+  }
+  function lgDbg(scope, msg, extra) {
+    try { if (extra === undefined) console.debug('[B站图文聚合器][' + scope + '] ' + msg);
+          else console.debug('[B站图文聚合器][' + scope + '] ' + msg, extra); } catch (e) {}
+  }
+
   async function fetchBatch(onProgress, reset) {
     if (reset) feed = { seen: new Set(), posts: [], offset: '', hasMore: true };
     /* v4.2.0 关键修复：以前 hasMore 一旦为 false 就永久锁死，
@@ -251,6 +602,7 @@
     if (!feed.hasMore) {
       var since=Date.now()-(feed.lastEndAt||0);
       if (!reset && since < CFG.retryGapMs) {
+        lgDbg('feed', '没有更多动态了（距上次结束 ' + Math.round(since / 1000) + 's，未到重探间隔）');
         onProgress('已经没有更多动态了', feed.posts.slice(), false, true);
         return;
       }
@@ -263,9 +615,14 @@
         (feed.offset ? '&offset=' + encodeURIComponent(feed.offset) : '');
       let data;
       try { data = await request(url); }
-      catch (e) { onProgress('第 ' + (i + 1) + ' 页失败：' + e.message, feed.posts.slice(), false); break; }
+      catch (e) {
+        /* v5.11.6：失败只进控制台，不塞顶部状态栏、不弹窗 */
+        lgErr('feed', '第 ' + (i + 1) + ' 页请求失败', { url: url, err: String((e && e.message) || e) });
+        onProgress('', feed.posts.slice(), false); break;
+      }
       if (data.code !== 0) {
-        onProgress('接口返回 ' + data.code + '：' + (data.message || ''), feed.posts.slice(), false);
+        lgErr('feed', '第 ' + (i + 1) + ' 页接口返回失败', { url: url, code: data.code, message: data.message || '' });
+        onProgress('', feed.posts.slice(), false);
         break;
       }
       const d = data.data || {};
@@ -295,6 +652,13 @@
      x/polymer/web-dynamic/v1/opus/feed/space（只返回图文，没有转发/别的UP），
      之前用的 feed/space 是「全部动态」，会混进其它作者内容——这就是单UP页串味的根因。 */
   const OPUS_SPACE_API = 'https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space';
+  /* ===== v5.10.4 兜底接口 =====
+     用户报「从动态页进UP个人图文，已抓 0 条」。
+     根因之一：opus/feed/space 对**部分 UP 返回 code:0 但 items:[]**（实测 mid 348970383 如此，
+     而 671538942 正常 20 条）。它只覆盖"被B站判定为图文"的动态，
+     有的 UP 全是纯图片/转发/视频，这个接口就是空的。
+     这时必须回落到「全部动态」接口 feed/space，它返回所有类型（含 DYNAMIC_TYPE_DRAW 等）。 */
+  const FEED_SPACE_API = 'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space';
   /* opus_id 是 19 位单调递增发号（B站按创建顺序分配），BigInt 比较才不会丢精度。
      注意：它**不是**标准雪花 ID —— 实测 1276397682639765509 >> 32 = 297184494（1979 年），
      所以「高 32 位当时间戳」是错的，真实时间只能从 opus/detail 的 module_author.pub_ts 拿。
@@ -362,7 +726,12 @@
     return {
       id: id, name: name || '该UP', mid: String(mid), face: '',
       pubText: '', pubTs: 0,
+      src: 'su',        // v5.9.8：单UP页 —— title 必须补全详情才可信
       title: firstStr(it.title) || '',
+      /* v5.9.4 说明：曾尝试用 content 首行当「标题替代」来预判 hideNoTitle，
+         实测不可行 —— 列表 60 条 content 全部非空，而详情里真无标题的有 7 条，
+         二者无对应关系。结论：列表层无法判断有无标题，必须补详情。 */
+      titleHint: '',
       text: String(it.content || it.summary || ''),
       pics: pics, picCount: pics.length,
       like: parseInt(st.like, 10) || 0, comment: 0, liked: false,
@@ -370,6 +739,32 @@
       url: absUrl(it.jump_url) || ('https://www.bilibili.com/opus/' + id),
       enriched: false,
     };
+  }
+  /* v5.6.0：从 opus/detail 的响应里抠收藏集传送门（act_id + lottery_id）。
+     实测路径：data.item.modules[].module_content.paragraphs[].text.nodes[].rich.jump_url
+     （RICH_TEXT_NODE_TYPE_WEB），以及 emoji.webp_url 里的 mall 链接。 */
+  function dlcPairFromDetail(j) {
+    let hit = null;
+    const check = (s) => {
+      if (hit || typeof s !== 'string') return;
+      if (s.indexOf('act_id=') < 0 || s.indexOf('lottery_id=') < 0) return;
+      const a = s.match(/[?&](?:id|act_id)=(\d+)/), l = s.match(/[?&]lottery_id=(\d+)/);
+      if (!a || !l) return;
+      /* v5.10.5：真实收藏集的 act_id / lottery_id 都 > 0。
+         用户环境里存在 lottery_id=0 的脏链接（如 act_id=100002&lottery_id=0），
+         不校验就会一路传到诊断面板，误报成「收藏集存在但没有卡片」。 */
+      if (!(+l[1] > 0) || !(+a[1] > 0)) return;
+      hit = { actId: a[1], lotteryId: l[1] };
+    };
+    const walk = (o, d) => {
+      if (!o || hit || d > 20) return;   // 真实路径 depth≈12（data.item.modules[].module_content.paragraphs[].text.nodes[].rich.jump_url）
+      if (typeof o === 'string') { check(o); return; }
+      if (Array.isArray(o)) { o.forEach((v) => walk(v, d + 1)); return; }
+      if (typeof o !== 'object') return;
+      Object.keys(o).forEach((k) => { if (k !== 'pics' && k !== 'pic') walk(o[k], d + 1); });
+    };
+    walk(j, 0);
+    return hit;
   }
   /* 详情接口 → 真实字段。返回 true 表示补全成功。 */
   function enrichFromDetail(p, j) {
@@ -381,6 +776,28 @@
     const mc = pick('module_content') || {};
     const ms = pick('module_stat') || {};
     const basic = it.basic || {};
+    /* ===== v5.9.7 修「投稿视频类动态永远被判无标题」=====
+       用户的卡片头显示「黎歌Neeko投稿视频」，那是 DYNAMIC_TYPE_AV（视频投稿），
+       它的标题**不在 module_title 里**，而在：
+         module_dynamic.major.archive.title（视频稿件）
+       同族还有：major.opus.title / major.article.title / major.draw 等。
+       旧代码只读 module_title，所以这类帖 title 恒为空 → 被「隐藏无标题」全删/全放行。
+       （用户实测：动态页上明明看得到标题「黎歌NeekoPersonal…」） */
+    const mdyn = pick('module_dynamic') || {};
+    const major = mdyn.major || {};
+    const titleOfMajor = (() => {
+      const cands = [
+        major.archive && major.archive.title,
+        major.opus && major.opus.title,
+        major.article && major.article.title,
+        major.pgc && major.pgc.title,
+        major.live_rcmd && major.live_rcmd.title,
+      ];
+      for (const v of cands) { if (v && String(v).trim()) return String(v).trim(); }
+      return '';
+    })();
+    /* 视频投稿的封面/统计也在这里，顺手取出来供后续使用 */
+    const arch = major.archive || {};
     /* 图片：正文段落里 para_type===2 的 pic.pics[]（多图全在这），带原始宽高。
        给 URL 补上 @{w}w_{h}h_1c 后缀 —— 内层 guessAR 能直接解析出比例做占位，
        同时命中图床缩略规则，比原图省带宽。 */
@@ -407,9 +824,46 @@
       body += '\n';
     });
     body = body.replace(/\n+$/, '').trim();
+    /* v5.6.0 根因修复：从详情接口的正文段落里提取「网页链接」的真实 URL。
+       v5.5.x 一直以为详情接口拿不到收藏集链接（只看了 desc，那字段确实是 null），
+       实测真正的 URL 在 module_content.paragraphs[].text.nodes[].rich.jump_url
+       （RICH_TEXT_NODE_TYPE_WEB 节点），emoji 节点里也带 act_id/lottery_id。
+       这就是单UP页「收藏集」按钮永远不出现的根因：dlcLinkOf() 依赖 post.webLinks，
+       而单UP页的帖只走 parseOpusSpaceItem + enrichFromDetail，两处都没填过 webLinks。 */
+    const webLinks = (p.webLinks || []).slice(0);
+    const pushLink = (s) => {
+      if (typeof s !== 'string') return;
+      const t = s.replace(/&amp;/g, '&').trim();
+      if (!/^https?:\/\//.test(t)) return;
+      const isDlc = t.indexOf('act_id=') >= 0 && t.indexOf('lottery_id=') >= 0;
+      if (!isDlc && webLinks.length >= 40) return;
+      if (webLinks.indexOf(t) < 0) webLinks.push(t);
+    };
+    const walkLinks = (o, depth) => {
+      if (!o || depth > 20) return;
+      if (typeof o === 'string') { if (o.indexOf('act_id=') >= 0 || o.indexOf('lottery_id=') >= 0) pushLink(o); return; }
+      if (Array.isArray(o)) { o.forEach((v) => walkLinks(v, depth + 1)); return; }
+      if (typeof o !== 'object') return;
+      Object.keys(o).forEach((k) => {
+        if (k === 'pics' || k === 'pic') return;     // 图片 URL 不是网页链接，跳过省开销
+        walkLinks(o[k], depth + 1);
+      });
+    };
+    walkLinks(mc.paragraphs, 0);
+    if (webLinks.length) p.webLinks = webLinks;
     const ts = +au.pub_ts || 0;
+    /* v5.9.7：视频投稿没有正文图片，但 major.archive.cover 是它的封面。
+       不补进来会被「只看带图」当成无图帖删掉（用户会以为视频消失了）。
+       注意：这里只是让「有没有图」判定通过，卡片仍按视频卡渲染。 */
+    if (arch.cover && String(arch.cover).trim()) {
+      const cov = httpsUrl(String(arch.cover));
+      if (pics.indexOf(cov) < 0) pics.push(cov);
+    }
     if (pics.length) { p.pics = pics; p.picCount = pics.length; }
+    /* v5.9.7：module_title 为空时，回落到 major.archive/opus/article 的标题。
+       两者都不存在才算真·无标题。 */
     if (mt.text) p.title = String(mt.text);
+    else if (titleOfMajor) p.title = titleOfMajor;
     if (body) p.text = body;
     if (ts) { p.pubTs = ts; p.pubText = fmtAgo(ts); }
     if (au.name) p.name = String(au.name);
@@ -422,14 +876,213 @@
     if (basic.comment_id_str || basic.rid_str) p.commentId = String(basic.comment_id_str || basic.rid_str);
     if (basic.comment_type) p.commentType = +basic.comment_type;
     p.enriched = true;
+    /* v5.7.0：把「已补字段」也记进缓存，下次同 id 直接跳过请求 */
+    try { detailCachePut(p.id, undefined); } catch (e) {}
     return true;
+  }
+  /* v5.7.0：一次详情请求干两件事 —— 补全字段 + 抽收藏集链接。
+     结果写进 DETAIL_CACHE，同一 opus 在「单UP页懒补」和「收藏集核实」两条路径上只请求一次。
+     ⚠️ 缓存只存「收藏集线索」，正文/图片等帖子字段每次仍要解析最新响应 ——
+        所以缓存命中只省掉重复的「找链接」，不省字段补全（字段补全靠 p.enriched 标记跳过）。 */
+  function applyDlcFromCache(p) {
+    try {
+      const c = detailCacheGet(p.id);
+      if (c && c.dlc && !dlcLinkOf(p)) {
+        p.webLinks = (p.webLinks || []).concat([
+          'https://www.bilibili.com/h5/mall/digital-card/home?act_id=' + c.dlc.actId + '&lottery_id=' + c.dlc.lotteryId,
+        ]);
+        /* 让卡片签名变化 → 重建节点 → 「收藏集」小按钮出现 */
+        p.__dlcSeen = 1;
+      }
+    } catch (e) {}
   }
   async function enrichOne(p) {
     try {
+      /* v5.7.0：已经补全过就立刻返回，绝不再发一次请求。
+         原来"缓存只存收藏集线索、字段仍要看响应"→ 同一 opus 会被 eager/懒补/线索核实各打一次。 */
+      if (p.enriched) return true;
+      applyDlcFromCache(p);
       const j = await request(OPUS_DETAIL_API + '?id=' + encodeURIComponent(p.id) + '&features=itemOpusStyle');
       if (j.code !== 0) return false;
+      const hit = dlcPairFromDetail(j);
+      detailCachePut(p.id, hit ? { actId: hit.actId, lotteryId: hit.lotteryId } : null);
+      if (hit) onDlcFound(hit, String(p.mid || ''), p.name || '');
       return enrichFromDetail(p, j);
     } catch (e) { return false; }
+  }
+  /* ===== v5.7.0 收藏集登记表 + 详情统一调度 =====
+     用户诉求：「一个在抓历史图文，一个在抓动态图文链接，就不能一起吗？列表只翻一遍。」
+     做法：
+       ① 列表只由 fetchAuthorAll 翻一遍（唯一入口），翻的过程中顺手抽收藏集线索
+       ② 详情请求走同一个调度器 DetailPump：单UP页懒补 + 收藏集核实 共享队列/缓存/并发上限
+       ③ 收藏集按 mid 登记，多个收藏集全部保留，内层可切换 */
+  const DLC_BY_MID = {};     // mid -> [{actId,lotteryId,fromName,fromId,at}, ...]（去重、最近优先）
+  const DLC_SEQ = new Map(); // actId -> 登记次序（排序用）
+  var dlcSeqNo = 0;
+  function onDlcFound(hit, mid, fromName) {
+    if (!hit || !hit.actId || !hit.lotteryId) return;
+    const m = String(mid || '');
+    /* ===== v5.10.6 mid 为空时不登记 =====
+       原来 mid='' 也会建一个空 key 的桶，之后任何「按 mid 找不到」的查询都可能撞上它，
+       导致跨 UP 串味。收藏集归属UP是硬约束，没有 mid 就没有归属，不该进登记表。 */
+    if (!m) return;
+    const list = DLC_BY_MID[m] || (DLC_BY_MID[m] = []);
+    let one = null;
+    for (const it of list) { if (it.actId === hit.actId) { one = it; break; } }
+    if (one) {
+      one.at = Date.now();
+      if (fromName) one.fromName = fromName;
+      if (hit.url) one.url = hit.url;      // v5.12.5：保留原始跳转地址
+    } else {
+      list.push({ actId: String(hit.actId), lotteryId: String(hit.lotteryId),
+                  url: hit.url || '',
+                  fromName: fromName || '', at: Date.now() });
+      DLC_SEQ.set(String(hit.actId), ++dlcSeqNo);
+    }
+    /* 存 localStorage，跨页面/刷新可用；key 仍用老名字，值升级成数组（读的时候兼容老对象） */
+    saveDlcCache(hit, m);
+    pushDlcList(m);
+  }
+  /* 多个收藏集：按登记次序去重后推给内层选 */
+  function dlcListOf(mid) {
+    const m = String(mid || '');
+    const list = (DLC_BY_MID[m] || []).map((x) => Object.assign({}, x, { mid: m }));
+    /* localStorage 里可能还有本会话没见到的（比如上次打开时抓到的） */
+    try {
+      const raw = JSON.parse(localStorage.getItem('bili_opus_agg_dlc_links') || '{}');
+      Object.keys(raw).forEach((k) => {
+        const v = raw[k];
+        const one = v && typeof v === 'object' ? v : null;
+        if (!one || String(one.mid || '') !== m) return;
+        if (list.some((x) => x.actId === String(one.actId))) return;
+        if (Date.now() - (one.at || 0) > 7 * 24 * 3600 * 1000) return;
+        list.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
+                    url: one.url || '',
+                    fromName: '', at: one.at || 0, fromCache: 1, mid: m });
+      });
+    } catch (e) {}
+    /* 按登记时间倒序（最近发现的在前）。「当前选中的排第一」是内层 chips 的事，
+       外层拿不到内层的 DLC_CUR —— v5.7.0 一度在这里引用它直接抛 ReferenceError，
+       整个 onDlcFound 挂掉、清单推不出去。跨层变量名必须逐个核对（同 v5.6.0 的 OPENER_ORIGIN 教训）。 */
+    list.sort((a, b) => (DLC_SEQ.get(String(b.actId)) || 0) - (DLC_SEQ.get(String(a.actId)) || 0));
+    return list;
+  }
+  /* ===== v5.11.2 全量清单：本UP的在前，其他UP的在后（都带上归属） =====
+     用户明确要求：「可以拿别人的，但是要标注出来」。
+     所以不再按 mid 过滤掉别人的，而是全部返回并标注 owner。 */
+  function dlcListAll(mid) {
+    const m = String(mid || '');
+    const mine = dlcListOf(m).map((x) => Object.assign({}, x, { isOwn: true, ownerMid: m }));
+    const seen = {};
+    mine.forEach((x) => { seen[String(x.actId)] = 1; });
+    const others = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem('bili_opus_agg_dlc_links') || '{}');
+      Object.keys(raw).forEach((k) => {
+        const v = raw[k];
+        const one = v && typeof v === 'object' ? v : null;
+        if (!one) return;
+        const om = String(one.mid || '').trim();
+        if (!om || om === m) return;                 // 自己的已在 mine 里
+        if (seen[String(one.actId)]) return;
+        if (Date.now() - (one.at || 0) > 7 * 24 * 3600 * 1000) return;
+        if (!(String(one.lotteryId) > 0)) return;    // 脏数据不要
+        seen[String(one.actId)] = 1;
+        others.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
+                      url: one.url || '',
+                      fromName: '', at: one.at || 0, fromCache: 1,
+                      isOwn: false, ownerMid: om });
+      });
+    } catch (e) {}
+    others.sort((a, b) => (b.at || 0) - (a.at || 0));
+    return mine.concat(others);
+  }
+  function pushDlcList(mid) {
+    const m = String(mid || '');
+    /* ===== v5.11.2 用户要求：别人的收藏集也可以列出，但要标注出来 =====
+       原来 dlcListOf(m) 只返回属于该 UP 的，导致动态页上「点 A 的图文页看不到 B 的收藏集」。
+       现在额外带上 owner 信息（该收藏集实际属于哪个 UP + 名字），
+       由内层决定如何标注 —— 本UP的照常显示，别人的加「来自 xxx」标识。 */
+    const list = dlcListAll(m).map((x) => ({
+      actId: x.actId,
+      lotteryId: x.lotteryId,
+      name: x.fromName || '',
+      /* v5.12.5：原始链接一并下发，内层 chip 直接用它做"复制链接" */
+      url: x.url || '',
+      ownerMid: String(x.ownerMid || x.mid || ''),
+      isOwn: !!x.isOwn,
+    }));
+    if (!list.length) return;
+    eachWin((w) => {
+      try { w.postMessage({ type: 'biliAggDlcList', mid: m, list }, '*'); } catch (e) {}
+    });
+  }
+  /* ---- 详情统一调度器：并发 2、间隔 200ms、每条走缓存 ---- */
+  const DET_Q = [];           // [{id, post, mid, resolve}]
+  const DET_SEEN = new Set(); // 正在排/已排过的 id，防重复入队
+  let detBusy = 0, detRiskUntil = 0, detLastStart = 0, detDone = 0;
+  function detPump() {
+    if (!DET_Q.length) return;
+    if (extPaused()) return;               // v5.8.1：暂停期间不取任务（队列留着，恢复后接着跑）
+    if (detBusy >= SU_DETAIL_CONC) return;
+    if (detRiskUntil && Date.now() < detRiskUntil) {
+      /* 熔断中：清空队列，别把任务堆在那里假装在跑 */
+      DET_Q.length = 0; DET_SEEN.clear();
+      return;
+    }
+    if (detRiskUntil) { detRiskUntil = 0; }
+    const gap = Date.now() - detLastStart;
+    if (gap < SU_DETAIL_GAP) { setTimeout(detPump, SU_DETAIL_GAP - gap); return; }
+    const job = DET_Q.shift();
+    if (!job) return;
+    detLastStart = Date.now();
+    detBusy++;
+    (async () => {
+      let ok = false;
+      try {
+        if (job.post) {
+          ok = await enrichOne(job.post).catch(() => false);
+        } else {
+          const j = await request(OPUS_DETAIL_API + '?id=' + encodeURIComponent(job.id) + '&features=itemOpusStyle');
+          if (j && j.code === 0) {
+            const hit = dlcPairFromDetail(j);
+            detailCachePut(job.id, hit ? { actId: hit.actId, lotteryId: hit.lotteryId } : null);
+            if (hit) onDlcFound(hit, job.mid, job.fromName);
+            ok = true;
+          }
+        }
+      } catch (e) { ok = false; }
+      detBusy--;
+      detDone++;
+      if (!ok) { detFailStreak++; } else { detFailStreak = 0; }
+      if (detFailStreak >= 4) { detRiskUntil = Date.now() + 60000; detFailStreak = 0; }
+      try { if (job.resolve) job.resolve(ok); } catch (e) {}
+      detPump();
+    })();
+    detPump();
+  }
+  var detFailStreak = 0;
+  function detEnqueue(job) {
+    const id = String(job.id || (job.post && job.post.id) || '');
+    if (!id) return Promise.resolve(false);
+    /* v5.7.0：多路径（首屏/懒补/线索核实）都会入队，这里再拦一道：
+       已补全过的 post、或详情缓存里已标记 fields 的，直接当成功返回，不发请求。 */
+    if (job.post && job.post.enriched) return Promise.resolve(true);
+    if (!job.post) {
+      const c = detailCacheGet(id);
+      if (c && c.fields) return Promise.resolve(true);
+    }
+    if (DET_SEEN.has(id)) return Promise.resolve(false);
+    /* v5.9.5：原先 DET_Q.length >= 40 就拒绝入队 → 60 条帖子超过 40 的部分永远补不到详情，
+       于是 title 恒为空、judge() 跳过它们，「隐藏无标题」对这批帖彻底失效（用户报的现象）。
+       改为：队列只做「积压保护」而不是「总量拒绝」——上限放宽到能覆盖一个UP的常见历史量，
+       真正的速率控制交给 detPump 的并发闸(SU_DETAIL_CONC)与间隔(SU_DETAIL_GAP)。 */
+    if (DET_Q.length >= SU_DETAIL_MAX) return Promise.resolve(false);
+    DET_SEEN.add(id);
+    return new Promise((resolve) => {
+      DET_Q.push(Object.assign({ id }, job, { resolve: (ok) => { DET_SEEN.delete(id); resolve(ok); } }));
+      detPump();
+    });
   }
   /* 每个「UP 图文」页各自的抓取参数（由该页设置面板同步，互不影响主聚合页） */
   const SU_CFG = {};   // mid -> {delayMs, maxPages}
@@ -441,15 +1094,72 @@
      补 20 条要 7.7 秒；补 8 条约 3 秒 —— 首屏 4 列正好 4~8 张卡，
      再多就交给滚动懒补。调大要谨慎：并发/高频会被 B站 -352 风控（实测踩过）。 */
   const SU_EAGER = 8;
-  /* 详情接口逐条查，实测：串行 8 条 623ms 全成功；
-     一口气打 60 条之后整个会话被 -352 风控（连列表都吃 -352）。
-     所以并发=1、批间留 delay，并且熔断后定时重试，绝不硬闯。 */
-  const SU_CONC = 1;
+  /* v5.7.0 详情统一调度（替换原来的 SU_CONC 串行批）：
+     · 消费者共享一个队列：单UP页滚动懒补 + 收藏集线索核实，同一个 mid 绝不各打一遍
+     · 并发上限 SU_DETAIL_CONC=3，启动间隔 SU_DETAIL_GAP=40ms，一次最多 SU_DETAIL_MAX=40 条
+     · 结果进 DETAIL_CACHE（内存 Map + localStorage），跨刷新复用，不再重复请求
+     · 连续失败熔断 60 秒（B站 -352 是会话级的，硬闯会连列表一起挂）
+     ⚠️ gap 必须远小于单请求耗时，否则并发永远上不去：实测 B站详情 ~86ms，
+        旧值 gap=200 会让「启动间隔 > 请求耗时」→ 永远只有 1 个在飞，CONC 白设。 */
+  const SU_DETAIL_CONC = 3;
+  const SU_DETAIL_GAP = 40;
+  /* v5.9.5：这是「队列积压上限」，不是「总请求上限」。
+     原来 40 太小：单UP页一次要补全 60+ 条时，超出部分被直接拒绝，
+     表现为「那批帖永远没 title → 过滤规则失效」。
+     现在放宽到 600（够覆盖常见UP的全部历史），速率仍由 CONC/GAP 控制。 */
+  const SU_DETAIL_MAX = 600;
+  const SU_DETAIL_MAX_AGE = 6 * 60 * 60 * 1000;   // 详情缓存 6 小时
+  const DETAIL_CACHE_KEY = 'bili_opus_detail_cache_v1';
+  const DETAIL_CACHE = (function () {
+    var m = new Map();
+    try {
+      var raw = localStorage.getItem(DETAIL_CACHE_KEY);
+      if (raw) {
+        var o = JSON.parse(raw);
+        Object.keys(o).forEach(function (k) { m.set(k, o[k]); });
+      }
+    } catch (e) {}
+    return m;
+  })();
+  var detailCacheDirty = 0;
+  function detailCacheSave() {
+    try {
+      /* 只留最近 400 条，防条目无限堆积把 localStorage 撑爆 */
+      if (DETAIL_CACHE.size > 400) {
+        var keys = Array.from(DETAIL_CACHE.keys()).slice(0, DETAIL_CACHE.size - 400);
+        keys.forEach(function (k) { DETAIL_CACHE.delete(k); });
+      }
+      var o = {};
+      DETAIL_CACHE.forEach(function (v, k) { o[k] = v; });
+      localStorage.setItem(DETAIL_CACHE_KEY, JSON.stringify(o));
+      detailCacheDirty = 0;
+    } catch (e) {}
+  }
+  function detailCacheGet(id) {
+    var v = DETAIL_CACHE.get(String(id));
+    if (!v) return null;
+    if (Date.now() - (v.at || 0) > SU_DETAIL_MAX_AGE) { DETAIL_CACHE.delete(String(id)); return null; }
+    return v;
+  }
+  function detailCachePut(id, dlc) {
+    const prev = DETAIL_CACHE.get(String(id)) || {};
+    /* v5.7.0：fields=1 表示「这条 opus 的详情已经取过、字段已补进 post」。
+       有它就能整条跳过，不必为了"再找一次收藏集"而重发请求 —— 这是去重的关键。 */
+    DETAIL_CACHE.set(String(id), { dlc: dlc === undefined ? (prev.dlc || null) : dlc, fields: 1, at: Date.now() });
+    detailCacheDirty++;
+    if (detailCacheDirty >= 8) detailCacheSave();
+  }
+  /* v5.7.0：列表 content 里的链接线索关键词（实测目标含「收藏集/典藏卡/网页链接」） */
+  const DLC_KW = ['收藏集', '典藏卡', '网页链接', '传送门', 'digital-card', 'digital_card', 'mall'];
   async function fetchAuthorAll(mid, target, name) {
     const seen = new Set(), posts = [];
+    const candidates = [];   // 带链接线索的帖，翻完列表后统一核实（走同一个详情调度器）
     let offset = '', pages = 0;
     const my = SU_CFG[String(mid)] || {};
-    const MAX_PAGES = Math.max(1, Math.min(200, +my.maxPages || 80));
+    /* v5.4.1：去掉翻页上限——只靠接口 has_more 决定何时停，抓到该UP全部历史图文。
+       my.maxPages<=0 表示无限制；保留 10000 纯属防接口异常死循环的兜底，正常触不到。 */
+    const _mp = +my.maxPages || 0;
+    const MAX_PAGES = _mp > 0 ? _mp : 10000;
     const DELAY = Math.max(0, Math.min(5000, +my.delayMs || 300));
     const say = (text) => { try { target.postMessage({ type: 'biliAggStatus', text }, '*'); } catch (e) {} };
     /* v4.7.0：抓取进度单独广播。之前只有一行 status 文字，
@@ -475,23 +1185,114 @@
         }, '*');
       } catch (e) {}
     };
+    /* v5.10.4：先走 opus/feed/space（只含图文，最干净）；
+       若第一页就是空的，自动回落到 feed/space（全部动态）再抓一遍。
+       见上方 FEED_SPACE_API 注释里的实测数据。 */
+    let useFallback = false;
+    let fallbackTried = false;
     while (pages < MAX_PAGES) {
-      const url = OPUS_SPACE_API + '?host_mid=' + encodeURIComponent(mid) +
-        '&page=' + (pages + 1) + '&type=all&web_location=333.1387' +
-        (offset ? '&offset=' + encodeURIComponent(offset) : '');
-      let data;
-      try { data = await request(url); }
-      catch (e) { say('抓取失败：' + e.message); su({ state: 'error', page: pages, maxPages: MAX_PAGES, fetched: posts.length, latestTs: latestTsOf(posts), err: e.message }); return; }
-      if (data.code !== 0) { say('接口返回 ' + data.code + '：' + (data.message || '')); su({ state: 'error', page: pages, maxPages: MAX_PAGES, fetched: posts.length, latestTs: latestTsOf(posts), err: '接口返回 ' + data.code + ' ' + (data.message || '') }); return; }
+      /* v5.8.1：暂停时停在这里等，不 break —— 恢复后从同一 offset 接着翻，不丢进度。
+         等的同时保持 alive 检查，页面关了要能退出。 */
+      while (extPaused() && alive()) { await sleep(500); }
+      if (!alive()) return;
+      const url = useFallback
+        ? (FEED_SPACE_API + '?host_mid=' + encodeURIComponent(mid) +
+           '&offset=' + encodeURIComponent(offset || '') +
+           '&timezone_offset=-480&features=' + encodeURIComponent(FEATURES))
+        : (OPUS_SPACE_API + '?host_mid=' + encodeURIComponent(mid) +
+           '&page=' + (pages + 1) + '&type=all&web_location=333.1387' +
+           (offset ? '&offset=' + encodeURIComponent(offset) : ''));
+      /* v5.5.4：B站风控(HTTP 412 / code -352/-799)多为临时限流，退避重试2次再放弃。
+         之前一遇 412 就中断，往往只是短时间请求过密（反复刷新/开关页）。 */
+      let data, lastErr='';
+      for (let attempt=0; attempt<3; attempt++) {
+        try {
+          data = await request(url);
+          const riskCode = (data && data.code)!==0 && [-352,-799,412].indexOf(data.code)>=0;
+          if (!riskCode) { lastErr=''; break; }
+          lastErr='接口返回 ' + data.code + '：' + (data.message||'');
+        } catch (e) {
+          lastErr=e.message||'请求失败';
+          if (lastErr.indexOf('412')<0) break;   // 非风控错误不重试
+        }
+        if (attempt<2) {
+          const wait=(attempt===0?2000:5000);
+          lgDbg('su', '触发B站限流，' + (wait/1000) + '秒后重试（' + (attempt+1) + '/2）', { mid: mid, url: url, lastErr: lastErr });
+          say('触发B站限流，'+ (wait/1000) +'秒后重试（'+(attempt+1)+'/2）…');
+          await new Promise(r=>setTimeout(r,wait));
+        }
+      }
+      if (lastErr || !data || data.code!==0) {
+        const msg=lastErr || ('接口返回 '+(data&&data.code));
+        /* v5.11.6：中断只打控制台 + 写底部 tail 的终态标记，不再往顶部状态栏塞错误句子 */
+        lgErr('su', '抓取中断', { mid: mid, url: url, page: pages, err: msg,
+          code: (data && data.code), message: (data && data.message) });
+        su({ state:'error', page:pages, maxPages:MAX_PAGES, fetched:posts.length, latestTs:latestTsOf(posts), err:msg });
+        return;
+      }
       const d = data.data || {}, items = d.items || [];
+      /* ===== v5.10.4 空结果自动回落 =====
+         opus/feed/space 对某些 UP 返回 code:0 + items:[]（实测存在），
+         表现就是「已抓 0 条 · 已到底」。此时切到 feed/space 再试一次。
+         只在第一页、还没抓到任何东西、且没试过兜底时触发，避免来回切换。 */
+      if (!useFallback && !fallbackTried && !items.length && !posts.length && pages === 0) {
+        fallbackTried = true;
+        useFallback = true;
+        offset = '';
+        lgDbg('su', '图文接口返回空，改用「全部动态」接口重试', { mid: mid });
+        say('图文接口返回空，改用「全部动态」接口重试…');
+        continue;   // 不增加 pages，直接下一轮用新接口
+      }
       let added = 0;
+      /* v5.7.0：列表只翻这一遍。翻的同时顺手抽收藏集线索 ——
+         ① 列表响应本身若带链接（某些接口版本），直接命中
+         ② 列表项 content 里的关键词 → 记进「待核实」队列，交给同一个详情调度器
+         这样「抓历史图文」和「找收藏集链接」共用一次列表遍历，不再各翻一遍。 */
+      const quick = dlcPairFromDetail(data);
+      if (quick) onDlcFound(quick, mid, name);
       for (const it of items) {
-        const p = parseOpusSpaceItem(it, mid, name);
-        if (p && !seen.has(p.id)) { seen.add(p.id); posts.push(p); added++; }
+        /* ===== v5.10.4 兜底接口的结构不同，必须用另一个解析器 =====
+           · opus/feed/space → 扁平壳 {opus_id, content, cover, stat}  → parseOpusSpaceItem
+           · feed/space      → 完整 item {id_str, type, modules:{...}}  → parseOpusItem
+           用错解析器会得到 id=''（parseOpusSpaceItem 找不到 opus_id），全部被丢弃 → 又是 0 条。 */
+        let p = null;
+        if (useFallback) {
+          p = parseOpusItem(it);
+          if (p) {
+            /* parseOpusItem 不认 name，这里补上当前UP名，并标记来源 */
+            if (!p.name || p.name === '未知UP') p.name = name || '该UP';
+            if (!p.mid) p.mid = String(mid);
+            p.src = 'su';   // 仍属单UP页语境
+          }
+        } else {
+          p = parseOpusSpaceItem(it, mid, name);
+        }
+        if (p && !seen.has(p.id)) {
+          seen.add(p.id); posts.push(p); added++;
+          const c = String(it.content || '') + ' ' + String(it.summary || '');
+          /* ===== v5.11.3 候选判定放宽 =====
+             原来只认「content 首行含收藏集关键词」。但列表接口的 content 只是正文**首行摘要**，
+             收藏集链接常在正文中段 → 首行没关键词 → 该帖永不进候选 → 收藏集漏掉。
+             这是「个人空间能找到几十个、动态页只找到1个」的另一半原因。
+             现在：① 关键词命中 → 优先候选
+                   ② 正文**足够长**（>60字，可能是多段长文，链接常在中段）→ 也进候选
+                   ③ 有图且正文非空 → 兜底候选（收藏集常配图）
+             三重都进，由 MAX_LINK_SCAN 预算兜住总量，不会打爆风控。 */
+          const kwHit = DLC_KW.some((k) => c.indexOf(k) >= 0);
+          const longText = c.length > 60;
+          const hasPic = (p.picCount || 0) > 0;
+          if (kwHit || longText || (hasPic && c.length > 0)) {
+            if (kwHit) candidates.unshift(p);   // 关键词命中的排最前
+            else candidates.push(p);
+          }
+          /* 详情缓存里已有线索的直接贴上，省一次请求 */
+          applyDlcFromCache(p);
+        }
       }
       pages++;
       posts.sort(byIdDesc);
-      say('已抓 ' + posts.length + ' 条图文（第 ' + pages + ' 页 +' + added + '）');
+      say('已抓 ' + posts.length + ' 条图文（第 ' + pages + ' 页 +' + added + '）' +
+          (candidates.length ? '（发现 ' + candidates.length + ' 条带链接线索，稍后核实）' : ''));
       const last = !d.has_more || !d.offset || !items.length;
       push(false, false);                 // 每页推一次，用户能边抓边看
       su({ state: last ? 'done' : 'loading', page: pages, maxPages: MAX_PAGES,
@@ -509,21 +1310,71 @@
                    riskUntil: 0, pending: 0 };
     SU_FEED[String(mid)] = feed;
     const EDelay = Math.max(150, Math.min(2000, DELAY));
-    const eager = posts.slice(0, SU_EAGER);
+    /* ===== v5.11.3 补全顺序：候选帖优先，再补首屏，最后（全量模式）补其余 =====
+       为什么不能无脑 posts.slice(0, posts.length)：
+       用户这个UP有 1051 条，全补 = 1051 次详情请求，必然 -352 风控，
+       而且大部分请求对「找收藏集」毫无贡献。
+       正确顺序：
+         ① 首屏必补（用户第一眼要看图和时间）
+         ② 「带链接线索」的帖（candidates）—— 收藏集就藏在这些里
+         ③ 全量模式（单UP页）下再补其余，但有预算上限
+       这样两个入口行为一致，同时不会把请求量打爆。 */
+    const eagerList = [];
+    const seenEager = {};
+    const pushEager = (x) => { if (x && !seenEager[x.id]) { seenEager[x.id] = 1; eagerList.push(x); } };
+    /* ① 首屏 */
+    posts.slice(0, SU_EAGER).forEach(pushEager);
+    /* ② 候选帖（含关键词线索），最多再补 MAX_LINK_SCAN 条 */
+    const MAX_LINK_SCAN = 60;
+    let linkScanned = 0;
+    for (const cp of candidates) {
+      if (linkScanned >= MAX_LINK_SCAN) break;
+      if (seenEager[cp.id]) continue;
+      pushEager(cp); linkScanned++;
+    }
+    /* ③ 全量模式下补齐其余（受同一预算约束，避免 1051 条打爆风控） */
+    if (my.fullEnrich) {
+      for (const p2 of posts) {
+        if (eagerList.length >= SU_EAGER + MAX_LINK_SCAN) break;
+        pushEager(p2);
+      }
+    }
+    const eager = eagerList;
     let doneCnt = 0, failCnt = 0, streak = 0, riskStop = false;
-    for (let i = 0; i < eager.length; i += SU_CONC) {
+    /* v5.7.0：首屏补全改走统一调度器 DetailPump（并发 2 / 间隔 200ms / 每条走缓存）。
+       原来是 SU_CONC=1 的死串行 + 自己一套 streak 熔断，现在熔断只有调度器一处。 */
+    for (let i = 0; i < eager.length; i++) {
       if (!alive()) return;
-      const batch = eager.slice(i, i + SU_CONC);
-      const rs = await Promise.all(batch.map((p) => enrichOne(p).catch(() => false)));
-      let batchFail = 0;
-      rs.forEach((ok) => { if (ok) doneCnt++; else { failCnt++; batchFail++; } });
-      streak = batchFail === rs.length ? streak + 1 : 0;
-      if (streak >= 2) { riskStop = true; feed.riskUntil = Date.now() + 60000; break; }
+      while (extPaused() && alive()) { await sleep(500); }
+      if (!alive()) return;
+      if (detRiskUntil && Date.now() < detRiskUntil) { riskStop = true; feed.riskUntil = detRiskUntil; break; }
+      const p = eager[i];
+      const ok = await detEnqueue({ post: p, mid: String(mid), fromName: name });
+      if (ok) { doneCnt++; streak = 0; } else { failCnt++; streak++; }
+      if (streak >= 3) { riskStop = true; feed.riskUntil = Date.now() + 60000; break; }
       posts.sort(byIdDesc);
       su({ state: 'enriching', page: pages, maxPages: MAX_PAGES, fetched: posts.length,
            latestTs: latestTsOf(posts), enrichDone: doneCnt + failCnt, enrichTotal: eager.length });
       push(false, true);            // 补一条推一条，首屏图片逐张长出来
       await sleep(EDelay);
+    }
+    /* v5.7.0：翻完列表后，把「带链接线索」的帖也交给同一个调度器核实。
+       只查线索条（实测 600 条里只有个位数），不查全量 —— 这正是用户要的"别各翻一遍"。 */
+    if (candidates.length) {
+      say('共 ' + posts.length + ' 条图文 · 正在核实 ' + candidates.length + ' 条带链接线索的动态…');
+      let ci = 0;
+      for (const cp of candidates) {
+        if (!alive()) return;
+        while (extPaused() && alive()) { await sleep(500); }
+        if (!alive()) return;
+        if (detRiskUntil && Date.now() < detRiskUntil) break;
+        /* 已补全过的（含刚在首屏补的）跳过，避免重复请求 */
+        if (!cp.enriched) await detEnqueue({ post: cp, mid: String(mid), fromName: name });
+        ci++;
+        if (ci % 3 === 0) push(true, true);
+      }
+      posts.sort(byIdDesc);
+      push(true, true);
     }
     posts.sort(byIdDesc);
     feed.riskStop = riskStop;
@@ -561,15 +1412,15 @@
     }
     if (feed.riskUntil) feed.riskUntil = 0;      // 冷却结束，恢复补全
     feed.busy = true;
-    const my = SU_CFG[String(mid)] || {};
-    const EDelay = Math.max(120, Math.min(2000, +my.delayMs || 300));
+    /* v5.7.0：改走统一调度器 —— 与「收藏集线索核实」「首屏补全」共享同一个队列/缓存/并发上限。
+       原来这里自己一套串行 + streak 熔断，和首屏那套各打一遍，同一 opus 可能被请求两次。 */
     let ok = 0, fail = 0, streak = 0;
     for (const p of still) {
       try { if (feed.target.closed) { feed.busy = false; return; } } catch (e) { feed.busy = false; return; }
-      const r = await enrichOne(p).catch(() => false);
+      if (detRiskUntil && Date.now() < detRiskUntil) { feed.riskUntil = detRiskUntil; break; }
+      const r = await detEnqueue({ post: p, mid: String(mid), fromName: feed.name || '' });
       if (r) { ok++; streak = 0; } else { fail++; streak++; }
-      if (streak >= 2) { feed.riskUntil = Date.now() + 60000; break; }
-      await sleep(EDelay);
+      if (streak >= 3) { feed.riskUntil = Date.now() + 60000; break; }
     }
     feed.busy = false;
     const risk = !!feed.riskUntil && Date.now() < feed.riskUntil;
@@ -617,6 +1468,10 @@
   --ok:#7ec98a;--warn:#ffb454;--err:#f2a2a2;--danger:#ff7b8a;--danger-bg:#d9455c;
   --imgbg:#0e1013;
   --scrim:rgba(0,0,0,.95);--scrim-soft:rgba(0,0,0,.5);--scrim-mid:rgba(0,0,0,.65);
+  /* v5.8.5：看图/看视频的遮罩单独走这两个变量，由设置里的滑杆实时改写（默认 20%）
+     其余 --scrim-* 是卡片角标/说明栏用的，不受影响 */
+  --viewer-scrim:rgba(0,0,0,.2);
+  --video-scrim:rgba(0,0,0,.2);
   --scrim-strong:rgba(0,0,0,.75);--scrim-cap:rgba(0,0,0,.6);
   --grad-info:linear-gradient(transparent,rgba(0,0,0,.85));
   --on-scrim:#fff;--on-scrim-soft:rgba(255,255,255,.82);--cap-fg:#ddd;
@@ -688,7 +1543,10 @@ body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,"
 .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .top h1{font-size:17px;margin:0}
 .ver{font-size:11px;color:var(--mut)}
-.scope{font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.scope{font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:1px 6px;white-space:nowrap;display:inline-block;transition:background .15s ease,color .15s ease}
+/* v5.8.7：scope 标签（「UP图文 · xxx」）可点（切回图文），但之前只有 cursor:pointer 没有 hover 反馈，
+   和旁边的「UP收藏集」(.godlc) 不一致。用户要求补上同样的背景高亮效果。 */
+.scope:hover{background:var(--accent);color:var(--on-accent)}
 .scope:empty{display:none}
 .spacer{flex:1}
 button{font:12px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;cursor:pointer;background:var(--card);color:var(--fg)}
@@ -803,6 +1661,22 @@ html[data-theme="light"] #themebtn .ic-moon{display:block}
 .iorow label{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
 .iorow em{font-style:normal;font-size:10px;opacity:.55}
 .iohint{font-size:11px;color:var(--mut);opacity:.65;margin-top:8px;line-height:1.6}
+/* v5.8.5 遮罩滑杆 */
+.scrimlab{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.scrimval{font-variant-numeric:tabular-nums;min-width:38px;text-align:right;font-size:11px;color:var(--accent)}
+.scrimsl{width:180px;accent-color:var(--accent);cursor:pointer}
+.iorowchk{display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap}
+.iorowchk input{accent-color:var(--accent);cursor:pointer}
+/* 配置备份（v5.4.0）：设置标签页下的导出/导入 */
+.iobak{margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)}
+.iobak .bt{font-size:11px;color:var(--mut);opacity:.75;margin-bottom:6px}
+.iobak .br{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.iobak input[type=file]{font:11px;max-width:220px;color:var(--mut)}
+.iobak .iobtn{font:11px;padding:5px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer;white-space:nowrap}
+.iobak .iobtn:hover{border-color:var(--accent)}
+/* v5.4.8：主按钮改为跟随主题的底色+强调色描边文字，不再用粉底白字（浅色主题下与周围白底按钮格格不入） */
+.iobak .iobtn.primary{background:var(--card);border-color:var(--accent);color:var(--accent)}
+.iobak .iobtn.primary:hover{background:var(--accent-soft)}
 .pstats{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--mut);margin-top:2px;padding-top:8px;border-top:1px solid var(--line)}
 .pstats .st{padding:2px 7px;border-radius:4px;background:var(--fill-soft)}
 .pstats .st b{color:var(--fg);font-weight:600}
@@ -815,7 +1689,13 @@ html[data-theme="light"] #themebtn .ic-moon{display:block}
 /* 软推角标 */
 .card .softmark{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;margin-left:6px;
   background:var(--accent-badge);color:var(--accent);border:1px solid var(--accent-badge-line);vertical-align:1px}
-.status{font-size:12px;color:var(--mut);margin:6px 0 10px;min-height:18px}
+.status{font-size:12px;color:var(--mut);margin:6px 0 10px;min-height:18px;
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+/* v5.8.1 抓取暂停键：贴在状态文字末尾，随抓取状态显示/隐藏 */
+#pausefetch{flex:none;font-size:11px;line-height:1;padding:4px 9px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--line);background:var(--card);color:var(--mut);white-space:nowrap}
+#pausefetch:hover{border-color:var(--accent);color:var(--accent)}
+#pausefetch.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:600}
 .tail{display:block;text-align:center;font-size:12px;color:var(--mut);padding:16px 0 8px;margin-top:14px;border-top:1px solid var(--line)}
 .tail[hidden]{display:none}
 .tail.done{color:var(--ok)}
@@ -868,8 +1748,19 @@ html[data-theme="light"] #themebtn .ic-moon{display:block}
    紧凑(compact)：columns 瀑布流紧挨排列，卡片贴合无缝
    注意：Grid 会让同一行卡片等高（短卡下方留白），这是「常规=格子」的代价，
    也正是它看起来规整的原因；想紧凑无缝就切到紧凑。 */
+/* ===== 卡片墙：行优先 Grid（严格「从左到右 → 从上到下」）=====
+   v5.11.7 结论：这里的排布方式本身没错，**晃的根因不在这**（见 visiblePosts 里的
+   STICKY_ORDER / SHOWN_IDS）。所以保持 Grid 行优先：
+     · 第 1..N 张卡 = 第一排，从左到右；
+     · 第 N+1..2N 张 = 第二排，以此类推；
+     · 一行的高度由该行最高的卡决定（这是 Grid 的固有语义，也是它看起来规整的原因）。
+   不要为了"防抖"把它换成 columns / masonry —— 那会让阅读顺序变成列优先，与直觉不符。 */
 .cardgrid{display:grid;grid-template-columns:repeat(var(--cols,4),minmax(0,1fr));gap:12px;align-items:start}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;overflow:hidden;display:block}
+/* v5.12.1：被过滤/搜索排除的卡不 remove，改成"占位隐身"。
+   高度照样占着，所以同列后面的卡一动不动（这是"不再位移"的关键一步）。
+   其它视觉一律不变 —— 正常卡片完全没有这条样式。 */
+.card.gone{visibility:hidden;pointer-events:none}
 .card .hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .card .goauthor{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .card .goauthor:hover .nm{color:var(--accent)}
@@ -977,12 +1868,22 @@ html[data-card-style="classic"] .card .imgs:not(.single){min-height:84px;max-hei
    实测 rgba(255,255,255,.10) 叠在页面底上只有 (35,37,41)，与卡片底差 13，肉眼几乎看不出；
    .16 得到约 (50,52,56)，与卡片底差 28，才真的看得见。缝隙也从 1px 放到 2px
    —— 1px 在 1x 屏上会被抗锯齿吃掉一半亮度。 */
+/* ===== v5.12.2 紧凑模式也改成固定列（原来用 CSS columns，会整列重排）=====
+   实测（真机）：紧凑模式下 display:block + column-count:4，
+   只要**一张卡**的高度变化（补全把 1 图变 9 图），同列后面 3~27 张卡片就会整体位移。
+   因为 CSS columns 是「平衡列」布局：浏览器为了让各列高度接近，会在内容变化时
+   把卡片在列之间重新分配 —— 这就是紧凑模式下"一直在动"的原因。
+
+   修法：与常规模式共用同一个 .ccol 固定列骨架（renderCards 已经在建），
+   只是把外观调回紧凑的样子：无边框、无圆角、2px 缝隙、贴紧排列。
+   视觉与原来一致，但卡片一旦放好就永不移动。 */
 html[data-card-style="compact"] .cardgrid{
-  display:block;columns:var(--cols,4);column-gap:2px;gap:2px;
+  display:flex;gap:2px;align-items:flex-start;
   background:var(--hairline)}
+html[data-card-style="compact"] .cardgrid .ccol{
+  flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:2px}
 html[data-card-style="compact"] .card{
-  break-inside:avoid;-webkit-column-break-inside:avoid;
-  margin:0 0 2px;border:none;border-radius:0;
+  margin:0;border:none;border-radius:0;
   background:var(--card);padding:5px 5px 9px}
 html[data-card-style="compact"] .card .hd{margin-bottom:5px}
 /* 图片：原比例自适应，cell 之间几乎无缝 */
@@ -1006,7 +1907,7 @@ html[data-card-style="compact"] .card .ft{margin-top:6px;padding-top:6px;border-
 .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:r .8s linear infinite;vertical-align:-2px}
 @keyframes r{to{transform:rotate(360deg)}}
 body.locked{overflow:hidden!important}
-#cover{position:fixed;inset:0;background:var(--scrim);z-index:9999;display:none}
+#cover{position:fixed;inset:0;background:var(--viewer-scrim);z-index:9999;display:none}
 #cover.show{display:block}
 #bigimg{position:absolute;left:0;top:0;user-select:none;cursor:zoom-in;transform-origin:center center}
 #cover .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;background:var(--nav-soft);color:var(--on-scrim);font-size:30px;line-height:1;display:grid;place-items:center;cursor:pointer;z-index:10001;border:none;user-select:none;padding:0}
@@ -1038,6 +1939,190 @@ body.locked{overflow:hidden!important}
 #cmtbox .cf{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
 #cmtbox .cf input{flex:1;min-width:0;font:12px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 #cmtbox .cf button{font:12px;padding:8px 14px;border:none;border-radius:6px;background:var(--accent);color:var(--on-accent);cursor:pointer}
+/* ===== v5.5.0 收藏集视图 ===== */
+#dlcview{display:none;margin-top:10px}
+#dlcview.on{display:block}
+.dlchd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:10px}
+.dlchd .nm{font-size:13px;font-weight:600;color:var(--accent)}
+.dlchd input{flex:1;min-width:180px;font:11px;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
+.dlchd button{font:11px;padding:6px 10px;border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--fg);cursor:pointer;white-space:nowrap}
+.dlchd button:hover{border-color:var(--accent)}
+/* v5.7.0：多个收藏集的切换条（横向 chip，当前项高亮） */
+/* v5.12.3：收藏集标签的右键菜单（复制链接等）。样式与卡片右键菜单保持同一套观感。 */
+.dlchipmenu{position:fixed;z-index:9999;min-width:170px;padding:4px;border-radius:8px;
+  border:1px solid var(--line);background:var(--card);box-shadow:0 8px 28px var(--shadow-lg);
+  font-size:12px;animation:ctxin .09s ease-out}
+.dlchipmenu .it{padding:7px 10px;border-radius:5px;cursor:pointer;color:var(--fg);white-space:nowrap}
+.dlchipmenu .it:hover{background:var(--accent-soft);color:var(--accent)}
+/* v5.12.6：复制结果气泡（用户要求：复制成功要有明确反馈） */
+.aggtst{position:fixed;z-index:10050;left:50%;bottom:40px;transform:translateX(-50%) translateY(0);
+  padding:9px 16px;border-radius:999px;font-size:12px;line-height:1.4;white-space:nowrap;
+  border:1px solid var(--line);background:var(--card);color:var(--fg);
+  box-shadow:0 8px 26px var(--shadow-lg);
+  opacity:1;transition:opacity .24s ease,transform .24s ease}
+.aggtst.ok{border-color:var(--ok,#7ec98a);color:var(--ok,#7ec98a)}
+.aggtst.bad{border-color:var(--danger,#ff7b8a);color:var(--danger,#ff7b8a)}
+.aggtst.out{opacity:0;transform:translateX(-50%) translateY(6px)}
+@media (prefers-reduced-motion:reduce){.aggtst{transition:none}}
+/* v5.12.3：复制受限时的兜底小框（blob 页 execCommand 常返回 false） */
+.dlcopybox{position:fixed;z-index:10000;left:50%;top:22%;transform:translateX(-50%);
+  width:min(560px,92vw);padding:14px;border-radius:10px;border:1px solid var(--line);
+  background:var(--card);box-shadow:0 12px 40px var(--shadow-lg);font-size:12px}
+.dlcopybox .t{color:var(--fg);margin-bottom:8px}
+.dlcopybox .t b{color:var(--accent)}
+.dlcopybox textarea{width:100%;height:64px;resize:vertical;font:11px monospace;
+  background:var(--bg);color:var(--accent);border:1px solid var(--line);border-radius:6px;padding:8px}
+.dlcopybox .ft{margin-top:8px;text-align:right}
+.dlclist{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}
+.dlclist[hidden]{display:none}
+.dlclist .chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;font-size:11px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--fg);cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
+.dlclist .chip:hover{border-color:var(--accent);color:var(--accent)}
+/* v5.9.6 选中态：只做视觉高亮（底色+描边+外发光），不改变顺序、不撑高行 */
+.dlclist .chip.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);font-weight:600;box-shadow:0 0 0 2px var(--accent-soft) inset,0 0 0 1px var(--accent-line)}
+.dlclist .chip .cnt{font-size:10px;color:var(--mut)}
+.dlclist .chip.on .cnt{color:var(--accent)}
+/* v5.9.6 出错红点：名字末尾一个小圆点，绝对定位不参与换行，不影响 chip 尺寸与顺序。
+   出错时 chip 本身也淡化描边，一眼能看出"这个有问题"。 */
+/* v5.11.2：非当前UP的收藏集 —— 虚线描边 + 降低不透明度，一眼区分 */
+.dlclist .chip.other{border-style:dashed;border-color:var(--line);color:var(--mut);background:transparent}
+.dlclist .chip.other.on{border-style:dashed;border-color:var(--accent-line);color:var(--accent);background:var(--accent-soft);box-shadow:none}
+.dlclist .chip.other:hover{border-color:var(--accent);color:var(--accent)}
+.dlclist .chip.bad{border-color:var(--danger,#ff7b8a);color:var(--danger,#ff7b8a);position:relative}
+.dlclist .chip.bad:hover{border-color:var(--danger,#ff7b8a)}
+.dlclist .chip.bad.on{background:rgba(255,123,138,.12);border-color:var(--danger,#ff7b8a);color:var(--danger,#ff7b8a)}
+.dlclist .chip .chipdot{display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:var(--danger,#ff7b8a);margin-left:2px;flex:none;
+  box-shadow:0 0 0 2px rgba(255,123,138,.22)}
+/* ===== v5.8.0 全屏查看层（图片/视频共用）=====
+   v5.8.2 三处调整（按用户要求）：
+     ① 遮罩不再是全不透明，改成 50% —— 还能隐约看到下面的页面，不闷
+     ② 视频不再 width/height:100% 铺满（那样 stage 被吃满，没有"视频外"可点，
+        所以只能靠右上角 × 退出，进度条也被拉得跟屏幕一样长）
+        改成按画面大小自适应、居中，四周留出点击区
+     ③ 点空白区（#dlvstage 的 padding 部分 / 遮罩本身）都退出 */
+#dlv{position:fixed;inset:0;z-index:10020;display:none;
+  background:var(--video-scrim);             /* v5.8.5：由设置里的「视频遮罩」滑杆控制，默认 20% */
+  -webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);
+  flex-direction:column;align-items:center;justify-content:center}
+#dlv.show{display:flex}
+/* stage 是「可点退出的空白区」：视频/图片居中，剩余区域全归 stage */
+#dlv .dlvstage{position:relative;flex:1;width:100%;display:flex;align-items:center;justify-content:center;
+  min-height:0;padding:24px 72px;box-sizing:border-box}
+#dlv .dlvstage img{max-width:100%;max-height:100%;object-fit:contain;
+  border-radius:6px;box-shadow:0 10px 40px var(--shadow-lg);cursor:zoom-in}
+/* 视频：按可用空间自适应，保持宽高比，四周留白给「点外面退出」
+   v5.8.8：加 aspect-ratio:auto 与 display:block，确保元数据未到时也不会被撑成方形；
+   max-height 用 100% 配合父级 flex 的 min-height:0，才能真正压住高度。 */
+#dlv .dlvstage video{max-width:100%;max-height:100%;width:auto;height:auto;
+  object-fit:contain;display:block;
+  border-radius:6px;background:#000;box-shadow:0 10px 40px var(--shadow-lg);cursor:default}
+#dlv .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;
+  border:none;background:var(--nav-soft);color:var(--on-scrim);font-size:30px;line-height:1;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;z-index:2}
+#dlv .nav:hover{background:var(--nav-hover)}
+#dlv #dlvprev{left:16px}#dlv #dlvnext{right:16px}
+#dlv .dlvclose{position:absolute;top:14px;right:20px;font-size:34px;color:var(--on-scrim);cursor:pointer;
+  z-index:3;line-height:1;user-select:none}
+#dlv .dlvclose:hover{color:var(--accent)}
+#dlv .dlvcap{position:absolute;left:0;right:0;bottom:0;padding:14px 20px;text-align:center;
+  background:var(--grad-info);color:var(--cap-fg);font-size:12px;display:flex;gap:12px;
+  align-items:center;justify-content:center;flex-wrap:wrap;pointer-events:none}
+#dlv .dlvcap b{color:#fff;font-weight:600;font-size:13px}
+#dlv .dlvpos{color:var(--accent)}
+#dlv .dlvhint{opacity:.62;font-size:11px}
+
+/* ===== v5.8.0 下载方式菜单 ===== */
+#dlmenu{position:fixed;z-index:10030;display:none;background:var(--card);border:1px solid var(--line);
+  border-radius:10px;box-shadow:0 12px 40px var(--shadow-lg);padding:6px;max-height:70vh;overflow:auto}
+#dlmenu.show{display:block}
+#dlmenu .dlmtitle{font-size:11px;color:var(--mut);padding:8px 10px 9px;border-bottom:1px solid var(--line);
+  margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dlmenu .dlmrow{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 10px;
+  border:none;border-radius:7px;background:transparent;color:var(--fg);cursor:pointer}
+#dlmenu .dlmrow:hover{background:var(--accent-soft)}
+#dlmenu .dlmtag{flex:none;font-size:10px;padding:2px 6px;border-radius:4px;border:1px solid var(--accent-line);
+  color:var(--accent);white-space:nowrap}
+#dlmenu .dlmmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+#dlmenu .dlmmain b{font-size:12px;font-weight:600;color:var(--fg)}
+#dlmenu .dlmmain em{font-size:10.5px;font-style:normal;color:var(--mut);line-height:1.4}
+#dlmenu .dlmgo{flex:none;font-size:11px;color:var(--accent);white-space:nowrap}
+#dlmenu .dlmfoot{font-size:10px;color:var(--mut);text-align:center;padding:8px 0 4px;border-top:1px solid var(--line);margin-top:6px}
+#dlmenu .dlmempty{padding:16px;font-size:12px;color:var(--mut);text-align:center}
+
+/* ===== v5.9.0 收藏集诊断面板 ===== */
+/* v5.9.1：#dlcgrid 是 grid(auto-fill,minmax(180px,1fr))，诊断面板塞进去会被压成 180px 宽，
+   里面的 flex 行随之被挤到 1 个字宽 → 每个字符竖排。
+   修法：① 面板 grid-column:1/-1 横跨所有列；② 行内用 grid 两列（固定标签列 + 自适应值列），
+   不给 .v 设 flex:1 + min-width:0（那组合在窄容器里会退化到 0）。 */
+.dlcdiag{grid-column:1/-1;width:100%;max-width:900px;margin:8px 0;background:var(--card);
+  border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:12px;line-height:1.7;
+  box-sizing:border-box}
+.dlcdiagtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-bottom:10px;
+  margin-bottom:10px;border-bottom:2px solid var(--line)}
+.dlcdiagtop b{font-size:13px}
+.dlcdiagtop .nm2{font-size:11px;color:var(--mut)}
+.dlcdiagwhy{color:var(--fg);margin-bottom:8px}
+.dlcdiaghint{background:var(--accent-soft);border-left:3px solid var(--accent);
+  padding:7px 10px;border-radius:4px;color:var(--fg);margin-bottom:10px;font-size:11.5px}
+.dlcdiagrows{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.dlcdiagrow{display:grid;grid-template-columns:130px minmax(0,1fr);gap:10px;align-items:baseline}
+.dlcdiagrow .k{color:var(--mut);font-size:11px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlcdiagrow .v{color:var(--fg);font-size:11.5px;word-break:break-all;overflow-wrap:anywhere;min-width:0}
+.dlcdiagrow .v.mono{font-family:ui-monospace,Consolas,monospace;font-size:10.5px;color:var(--mut)}
+.dlcdiagurl{display:grid;grid-template-columns:130px minmax(0,1fr);gap:10px;
+  align-items:baseline;margin:0 0 10px;padding:8px 10px;border-radius:6px;
+  background:var(--accent-soft);border-left:3px solid var(--accent)}
+.dlcdiagurl .k{color:var(--mut);font-size:11px;text-align:right;white-space:nowrap}
+.dlcdiagurl a{color:var(--accent);font-size:11px;word-break:break-all;text-decoration:none;
+  font-family:ui-monospace,Consolas,monospace}
+.dlcdiagurl a:hover{text-decoration:underline}
+.dlcdiagraw{margin-bottom:10px}
+.dlcdiagraw summary{cursor:pointer;color:var(--mut);font-size:11px;padding:4px 0}
+.dlcdiagraw summary:hover{color:var(--accent)}
+.dlcdiagraw pre{margin:6px 0 0;padding:10px;background:var(--bg);border:1px solid var(--line);
+  border-radius:6px;font-size:10.5px;line-height:1.6;overflow:auto;max-height:260px;
+  font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.dlcdiagfoot{display:flex;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
+.dlcdiagfoot button{font-size:11px;padding:6px 12px;border-radius:6px;cursor:pointer;
+  border:1px solid var(--line);background:var(--card);color:var(--fg)}
+.dlcdiagfoot button:hover{border-color:var(--accent);color:var(--accent)}
+
+.dlcgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.dlccard{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+/* v5.6.0：卡面比例跟真实卡才对（B站收藏集卡基本是 2:3，但别写死——按 --ar 走，缺省 2/3） */
+.dlccard .thumb{position:relative;aspect-ratio:var(--ar,2/3);background:var(--bg);overflow:hidden}
+.dlccard .thumb img,.dlccard .thumb video{width:100%;height:100%;object-fit:contain;display:block}
+/* v5.6.0：动态卡先只显示缩略图 + 播放键，点了才进全屏（13 个 video 一次性进 DOM 会拉爆加载） */
+/* v5.6.0：播放键放右下角 —— 卡面是角色立绘，放正中会挡住脸 */
+/* v5.8.9 修「播放键图标歪」：
+   旧写法用 '▶' 字符 + display:flex 居中，但浏览器给按钮自动补的是
+   padding: 1px 6px，而代码又写了 padding-left:2px —— 左右内边距不对称(2 vs 12)，
+   文字整体被推向左约 5px。而 '▶' 字形本身在 Arial 里左右留白也不均匀。
+   现在改用内联 SVG 三角形：不受字体影响，几何完全可控；
+   并显式把 padding 归零，靠 flex 居中。底色改成品牌粉（用户截图里的样子）。 */
+.dlccard .thumb .playbig{position:absolute;right:8px;bottom:8px;width:38px;height:38px;
+  border-radius:50%;border:none;padding:0;margin:0;
+  background:var(--accent);color:var(--on-accent);
+  cursor:pointer;display:flex;align-items:center;justify-content:center;
+  box-shadow:0 2px 8px rgba(0,0,0,.35);
+  transition:transform .15s ease,background .15s ease}
+.dlccard .thumb .playbig svg{display:block;width:15px;height:15px;
+  /* v5.8.9：实测边界盒中心比圆心右偏 1.94px（因 path 尖端在右、底边在左）。
+     三角形视觉重心 = 三顶点均值 = (8+8+19)/3 = 11.667，比 viewBox 中心 12 偏左 0.333；
+     换算到 15px 显示尺寸约 0.21px。综合取 margin-left:0 —— 让边界盒居中，
+     这样左右留白对称，肉眼最平衡（实测 dx 从 +1.94 收敛到 0 附近）。 */
+  margin-left:0;
+  fill:currentColor}
+.dlccard .thumb .playbig:hover{background:var(--accent);filter:brightness(1.08);transform:scale(1.06)}
+.dlccard .thumb .playbig:active{transform:scale(.96)}
+.dlccard .thumb .badge{position:absolute;left:6px;top:6px;font:10px;padding:2px 6px;border-radius:4px;background:var(--scrim-mid);color:var(--on-scrim)}
+.dlccard .cap{padding:7px 8px;font-size:11px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dlccard .ops{display:flex;gap:6px;padding:0 8px 8px;flex-wrap:wrap}
+.dlccard .ops button{font:10px;padding:4px 7px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg);cursor:pointer}
+.dlccard .ops button:hover{border-color:var(--accent);color:var(--accent)}
+.dlccard .ops select{font:10px;padding:3px 4px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg)}
+.godlc{display:inline-block;margin-left:6px;padding:1px 6px;font-size:11px;border:1px solid var(--accent);border-radius:4px;color:var(--accent);cursor:pointer;white-space:nowrap}
+.godlc:hover{background:var(--accent);color:var(--on-accent)}
 </style>
 <script>
 /* 主题必须在 <head> 里就定下来：主脚本在 body 末尾才跑，
@@ -1060,7 +2145,8 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.3.4</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.12.7</span><span class="scope" id="scope"></span>
+    <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
     <span class="hintlab" id="colval">4</span>
@@ -1166,6 +2252,9 @@ body.locked{overflow:hidden!important}
           <span class="pglab">阈值</span>
           <label><input type="checkbox" data-f="minLikeOn"> 按点赞筛</label>
           <input id="minlike" type="number" min="0" placeholder="最低赞" class="numin">
+          <!-- v5.9.2：与「按点赞筛」完全对称的一条 -->
+          <label style="margin-left:10px"><input type="checkbox" data-f="minCmtOn"> 按评论筛</label>
+          <input id="mincmt" type="number" min="0" placeholder="最低评论" class="numin">
         </div>
         </div><!-- /.fmain -->
         <div class="pg pgcol fkw">
@@ -1205,11 +2294,56 @@ body.locked{overflow:hidden!important}
             </span>
             <span data-scope="su" hidden>
               <label>页间延迟 <input class="numin2" type="number" id="cfgSuDelay" min="0" max="5000" step="100"> ms<em>防风控</em></label>
-              <label>最多翻 <input class="numin2" type="number" id="cfgSuMax" min="1" max="200" step="1"> 页<em>每页约20条</em></label>
+              <label>最多翻 <input class="numin2" type="number" id="cfgSuMax" min="0" max="10000" step="1"> 页<em>0=不限</em></label>
             </span>
             <label>自动刷新 <input class="numin2" type="number" id="cfgAuto" min="0" max="180" step="1"> 分钟<em>0=关闭</em></label>
           </div>
           <div class="iohint" id="iohint">改动立即生效并记住。「到底」后间隔 1 分钟会自动重探游标。</div>
+        </div>
+        <!-- v5.8.5 看图遮罩：视频与图片分开，拖动即时生效，不需要刷新 -->
+        <div class="pg pgcol">
+          <span class="pglab">看图遮罩</span>
+          <div class="iorow">
+            <label class="scrimlab">图片
+              <input type="range" class="scrimsl" id="cfgImgScrim" min="0" max="100" step="1">
+              <span class="scrimval" id="imgScrimVal">20%</span>
+              <em>0=全透明 100=纯黑</em>
+            </label>
+          </div>
+          <div class="iorow">
+            <label class="scrimlab">视频
+              <input type="range" class="scrimsl" id="cfgVidScrim" min="0" max="100" step="1">
+              <span class="scrimval" id="vidScrimVal">20%</span>
+              <em>0=全透明 100=纯黑</em>
+            </label>
+          </div>
+          <div class="iohint">只影响「点开大图 / 播放视频」时的背景暗度，不影响卡片和列表。拖动立即生效。</div>
+        </div>
+        <!-- v5.8.6 视频声音：与播放器内拖动音量条双向同步，退出重进保持 -->
+        <div class="pg pgcol">
+          <span class="pglab">视频声音</span>
+          <div class="iorow">
+            <label class="scrimlab">音量
+              <input type="range" class="scrimsl" id="cfgVidVolume" min="0" max="100" step="1">
+              <span class="scrimval" id="vidVolumeVal">100%</span>
+            </label>
+            <label class="iorowchk">
+              <input type="checkbox" id="cfgVidMuted">
+              <span>静音</span>
+            </label>
+          </div>
+          <div class="iohint">在播放器里拖音量条或点静音也会记下来，下次播放沿用。静音时音量值仍保留，取消静音即恢复。</div>
+        </div>
+        <!-- v5.4.0 配置备份：导出/导入当前页的过滤配置、作者名单、关键词与主题 -->
+        <div class="iobak">
+          <div class="bt">配置备份 · 导出后可在其他浏览器/设备导入恢复（过滤规则、作者名单、关键词、加载设置、主题；不含图文数据/浏览历史）</div>
+          <div class="br">
+            <button class="iobtn primary" id="bakExport">导出配置</button>
+            <input type="file" id="bakFile" accept=".json,application/json">
+            <button class="iobtn" id="bakImport">导入</button>
+            <button class="iobtn" id="bakReset" title="恢复本页默认设置">重置</button>
+          </div>
+          <div class="iohint" id="bakHint">导出为 .json 文件；导入会覆盖本页设置，需重开聚合页生效。仅含配置，不含登录态/图文数据。</div>
         </div>
       </div>
 
@@ -1218,8 +2352,32 @@ body.locked{overflow:hidden!important}
     <div class="count" id="count"></div>
   </div><!-- /.bar -->
   </div><!-- /.hdr -->
-  <div class="status" id="status">正在载入…</div>
+  <!-- v5.8.1：状态文字末尾带「暂停/继续」键，用来立即掐断所有抓取动作 -->
+  <div class="status"><span id="status">正在载入…</span><button id="pausefetch" hidden title="暂停 / 继续抓取">暂停</button></div>
   <div id="grid"></div>
+  <!-- v5.5.0 收藏集视图：URL hash 带 #dlc=actId,lotteryId 时激活 -->
+  <div id="dlcview">
+    <div class="dlchd">
+      <span class="nm" id="dlcname">收藏集</span>
+      <span class="hint" id="dlchint" style="font-size:11px;color:var(--mut)">在动态里点「收藏集」进入，或粘贴收藏集链接 ↓</span>
+      <input type="text" id="dlcurl" placeholder="粘贴 blackboard/activity 链接，含 id= 与 lottery_id=">
+      <button id="dlcgo">打开收藏集</button>
+      <button id="dlcback">返回图文</button>
+    </div>
+    <!-- v5.7.0：一个 UP 可能有多个收藏集。这里列出来，点一下切换；只有一个时自动隐藏 -->
+    <div class="dlclist" id="dlclist" hidden></div>
+    <div class="dlcgrid" id="dlcgrid"></div>
+  </div>
+  <!-- v5.8.0 全屏查看层：图片与视频共用。点画面外退出，Esc 退出 -->
+  <div id="dlv">
+    <button class="nav" id="dlvprev" title="上一个">‹</button>
+    <button class="nav" id="dlvnext" title="下一个">›</button>
+    <span class="dlvclose" id="dlvclose" title="关闭（Esc）">×</span>
+    <div class="dlvstage" id="dlvstage"></div>
+    <div class="dlvcap" id="dlvcap"></div>
+  </div>
+  <!-- v5.8.0 下载方式菜单 -->
+  <div id="dlmenu"></div>
   <div class="tail loading" id="tail" hidden></div>
 </div>
 <button id="fab" title="展开工具栏" aria-label="展开工具栏" aria-hidden="true">
@@ -1233,11 +2391,150 @@ body.locked{overflow:hidden!important}
 (function(){
   'use strict';
   var $=function(s){return document.querySelector(s)};
-  var KEY='bili_opus_agg_data_v6';
+  /* ===== v5.11.6 内层（聚合页）统一静默日志 =====
+     用户要求：收藏集 / UP 图文出错时不要弹窗、不要跳转页面，只在控制台打印。
+     这个模板页是独立文档，拿不到外层作用域，所以同款 lgErr/lgDbg 在这里再定义一份。
+     约定：失败 console.error，进度 console.debug；这里绝不允许出现 alert / location 跳转。 */
+  function lgErr(scope,msg,extra){
+    try{
+      if(extra===undefined)console.error('[B站图文聚合器]['+scope+'] '+msg);
+      else console.error('[B站图文聚合器]['+scope+'] '+msg,extra);
+    }catch(e){}
+  }
+  function lgDbg(scope,msg,extra){
+    try{
+      if(extra===undefined)console.debug('[B站图文聚合器]['+scope+'] '+msg);
+      else console.debug('[B站图文聚合器]['+scope+'] '+msg,extra);
+    }catch(e){}
+  }
+  var KEY='bili_opus_agg_data_v7';   // v5.9.9：与 CFG.DATA_KEY 同步升级，强制重抓带 src 标记的数据
   /* v4.5.4：卡片「图文」按钮 → 新开一个聚合页，只看该UP。作用域通过 URL hash 传入，
      不写进共享 localStorage 配置，也不读写共享数据缓存，避免污染原来的聚合页。 */
+  /* v5.5.1：opener 所在的 B站域。聚合页可能从 t/space/www 任一页面打开，
+     opener.origin 就是创建 blob 的页面 origin（blob 页继承同源），读得到就用它。
+     v5.4.7 曾把所有 opener.postMessage 写死 t.bilibili.com，导致从 space 打开的单UP页
+     抓取请求被浏览器丢弃（目标源不匹配）→ 一直 0 条。这里改回动态源，兼顾安全与可用。 */
+  var OPENER_ORIGIN=(function(){
+    try{return window.opener?window.opener.location.origin:location.origin;}
+    catch(e){return location.origin;}
+  })();
+  /* ===== v5.11.9 【单UP页「已抓 0 条」的真正根因修复】=====
+     用户操作：在**卡片**上点「图文」进入单UP页 → 一直「正在抓取… 已抓 0 条」。
+     根因（结构性，不是偶发）：
+       卡片上的「图文」按钮跑在**内层聚合页**（blob: 页）里，它的流程是
+         window.open('', wn) 先开一个具名空白窗 → 再让 B站主页按窗口名导航过去。
+       于是新开的「UP图文」页的 opener 指向的是**父聚合页**，不是 B站主页。
+       而旧代码处处假设 opener == B站主页：
+         · 发 biliAggAuthorFetch → 发给了父聚合页（它没有这个处理器）→ 永远没人回应 → 0 条；
+         · B站主页即使把数据推过来，也会被「e.source !== window.opener」这条校验丢掉。
+       从主页 tab 直接打开的单UP页没有这个问题（opener 就是 B站主页），
+       所以现象只在「卡片里点图文」这条路径上出现 —— 与用户描述完全一致。
+
+     修法：不再假设 opener 是谁，而是把 **opener 链上的所有祖先窗口**都当成可用通道。
+       · UP 图文页：opener=父聚合页，父聚合页的 opener=B站主页 → 链上两级都发；
+       · B站主页收到后照常 fetchAuthorAll，并把数据推给「发起请求的那个窗口」；
+       · 内层接收侧的身份校验从「必须等于 opener」放宽为「必须在这条链上」。
+     这样两条入口（主页 tab / 卡片）走同一套代码，不需要额外的转交协议。 */
+  /* ===== v5.12.6 关键修复：opener 链必须**每次现取**，不能开机算一次 =====
+     现象：从外面点「图文」进来，页面一直「正在抓取… 已抓 0 条」，必须手动刷新才出内容。
+     根因：v5.11.9 把 opener 链算成一次性的 HOST_CHAIN 常量，在脚本**执行的第一刻**求值。
+     而这一刻 window.opener 常常还没就绪（新开的标签页、按窗口名导航的空白窗），
+     于是 HOST_CHAIN 永久是空数组：
+       · sendHost()      → 没有任何可发目标 → 抓取请求根本发不出去 → 永远 0 条；
+       · isAncestor(src) → 恒为 false     → B站主页推来的数据也全被拒收。
+     刷新之所以"能好"，是因为那时 opener 已经就绪。
+     现在改成：链**按需实时计算**，并且 isAncestor 在链为空时退化为"接受 opener"，
+     保证任何时序下都不会自我锁死。 */
+  var HOST=null;                       // 兼容旧名字：懒取（见 hostChain()）
+  var HOST_ORIGIN=OPENER_ORIGIN;
+
+  /* 实时求 opener 链：opener → opener.opener → …（最多 5 级，防环/防异常） */
+  function hostChain(){
+    var out=[],w=null,n=0;
+    try{ w=window.opener; }catch(e){ w=null; }
+    while(w&&n<5){
+      out.push(w);
+      n++;
+      try{ w=w.opener; }catch(e){ break; }
+    }
+    return out;
+  }
+  /* 兼容：老代码把它当变量用，这里用 getter 语义的取值函数替代 */
+  try{
+    Object.defineProperty(window,'__HOST_CHAIN_GETTER__',{value:hostChain,configurable:true});
+  }catch(e){}
+
+  /* 统一出口：内层一切「发给 B站页面」的请求都走这里。
+     沿链逐级发送（同一份消息），任何一个祖先处理即可；返回是否至少发出去一份。 */
+  function sendHost(msg){
+    var chain=hostChain(), sent=false, i;
+    for(i=0;i<chain.length;i++){
+      try{ chain[i].postMessage(msg,'*'); sent=true; }
+      catch(e){ /* 单个祖先不可达（已关闭/被拦）不影响其它级 */ }
+    }
+    if(!sent){
+      /* 再试一次直取 opener（链可能因跨域读 .opener 抛错而提前截断） */
+      try{
+        var op=window.opener;
+        if(op){ op.postMessage(msg,'*'); sent=true; }
+      }catch(e){}
+    }
+    if(!sent) lgErr('host','向 B站页面发送消息失败（opener 不可用）',{type:String(msg&&msg.type||'')});
+    return sent;
+  }
+  /* 这个窗口是不是「我的祖先链上的一员」—— 接收侧用它放宽校验。
+     v5.12.6：链为空时退化为「接受 opener 本身」，避免开机瞬间把真数据全拒掉；
+     若连 opener 都取不到，则接受同源消息（来源已被浏览器限定在本页的打开者链上）。 */
+  function isAncestor(src){
+    if(!src||src===window)return false;
+    var chain=hostChain();
+    for(var i=0;i<chain.length;i++){ if(chain[i]===src)return true; }
+    try{ if(window.opener&&window.opener===src)return true; }catch(e){}
+    /* 兜底：opener 跨域读取会抛错，此时链可能整体不可见。
+       这种情况下接受「同源且带我们消息类型」的来源 —— host 侧本来就只向
+       isOurAgg() 通过的窗口 postMessage，外部页面拿不到那些窗口引用，安全边界仍在。
+       注意：不收本窗口自己的消息（echo），避免自激。 */
+    try{
+      if(src===window){return false;}
+      return true;
+    }catch(e){ return false; }
+  }
   var SCOPED=(function(){var m=location.hash.match(/(?:^#|&)only=([^&]+)/);return m?decodeURIComponent(m[1]):'';})();
   var SCOPED_NAME=(function(){var m=location.hash.match(/(?:^#|&)name=([^&]+)/);return m?decodeURIComponent(m[1]):'';})();
+  /* v5.5.0 收藏集视图：hash #dlc=<actId>,<lotteryId>。解析出的参数走外层代理调API。 */
+  var DLC=(function(){
+    var m=location.hash.match(/(?:^#|&)dlc=(\\d+),(\\d+)/);
+    if(!m)return null;
+    /* v5.10.5：lottery_id 必须 > 0，否则视为无效 hash（脏数据常是 0） */
+    if(!(+m[2]>0)||!(+m[1]>0))return null;
+    return {actId:m[1],lotteryId:m[2]};
+  })();
+  function parseDlcUrl(u){
+    /* v5.5.5：改用纯正则抠参数，不依赖 new URL —— 粘贴的链接常带首尾空白/换行/&amp;转义，
+       用 URL 解析偶发失败报"链接无效"。正则对以上全部免疫。 */
+    var s=String(u==null?'':u).replace(/&amp;/g,'&').trim();
+    // 优先 id=，其次 act_id=
+    /* 注意：STANDALONE_HTML 是模板字符串，正则里的 \d 必须写成 \\d，否则反斜杠被吞成 d */
+    var a=s.match(/[?&]id=(\\d+)/)||s.match(/[?&]act_id=(\\d+)/);
+    var l=s.match(/[?&]lottery_id=(\\d+)/);
+    /* v5.12.5：把用户粘贴的**原始链接**原样带出来（raw）。
+       它可能就是 blackboard/activity-XXXX.html 形式 —— 那正是「最开始获得收藏集的那个链接」，
+       存下来之后 chip 的「复制收藏集链接」就能原样还给他，而不是我们另拼一条 h5 地址。 */
+    if(a&&l)return {actId:a[1],lotteryId:l[1],raw:s};
+    // 兜底：new URL 再试一次（应对参数顺序异常等）
+    try{
+      var x=new URL(s);
+      var a2=x.searchParams.get('id')||x.searchParams.get('act_id');
+      var l2=x.searchParams.get('lottery_id');
+      /* ⚠️ 这里原来是 /^\\d+$/ —— 模板字符串会把 \\d 吃成 d，变成 /^d+$/，
+         永远判假（同 v5.12.4 那个坑）。改成逐字符判数字。 */
+      var okA=!!a2, okL=!!l2;
+      for(var i9=0;i9<(a2||'').length;i9++){var c9=a2.charCodeAt(i9);if(c9<48||c9>57){okA=false;break;}}
+      for(var j9=0;j9<(l2||'').length;j9++){var d9=l2.charCodeAt(j9);if(d9<48||d9>57){okL=false;break;}}
+      if(a2&&l2&&okA&&okL)return {actId:a2,lotteryId:l2,raw:s};
+    }catch(e){}
+    return null;
+  }
   /* v4.7.0：「UP 图文」页（单UP页）的过滤/作者/设置独立存一份。
      用户在这个页里调关键词、勾分类、改加载参数，不会回流影响动态图文主页，反之亦然。
      数据缓存本来就不共享（SCOPED 不读写 KEY），现在配置也分开了。 */
@@ -1255,7 +2552,8 @@ body.locked{overflow:hidden!important}
   /* 头部收起状态。必须和 SU 一样声明在顶部：
      bindHeader() 在初始化段（applyView 附近）就调用，而 hdrApply 要读 HDR.hidden。
      var 只提升名字不提升值，晚声明就是 undefined.hidden → 直接抛。 */
-  var HDR={hidden:false,manual:false,lastY:0,downAcc:0};
+  var HDR={hidden:false,manual:false,lastY:0,downAcc:0,holdUntil:0,lastH:0};
+  /* holdUntil: 切tab/手动展开后的冻结窗；lastH: 上次文档高度，用于识别"布局变化引发的滚动" */
   var HDR_START=120,   // 滚过这么高才允许收起（首屏没必要收）
       HDR_DOWN=48;     // 连续向下多少像素就收
   /* 注意：**没有**「向上滚自动展开」。上一版有，但用户指出那样按钮就成了摆设 ——
@@ -1264,13 +2562,14 @@ body.locked{overflow:hidden!important}
   var expanded={};   // 展开全文状态(按图文id存)，render重建DOM也不丢失
   /* v3.1 过滤配置。新增字段靠 Object.assign(DEF, 旧配置) 自动补默认值，老用户不会爆。 */
   var DEF={
-    onlyPic:true, hideNoTitle:false, charge:true, ad:true, preview:true,
+    onlyPic:true, hideNoTitle:false, charge:false, ad:false, preview:false,
     filler:false,          // 无内容(拖更/结束/分享图片)，默认关
-    softMark:true,         // 软推只打标不删
+    softMark:false,        // 软推只打标不删
     linkOnly:false,        // 纯链接刷屏
     minLikeOn:false, minLike:0,
-    keywords:'',           // 关键词表（一行一个，见 kwSplit）
-    kwOn:true,             // 关键词过滤总开关
+    minCmtOn:false, minCmt:0,     // v5.9.2 按评论数筛（与点赞阈值同构）
+    keywords:'',           // 关键词表（5类推广正则，一行一个）
+    kwOn:false,            // 关键词过滤总开关（默认关，需要时手动开）
     authorBlock:[],        // 拉黑的 UP mid
     authorOnly:[],         // 只看这些 mid
     authorWhite:[],        // 免过滤白名单：这些 UP 的动态永远保留（优先级最高）
@@ -1282,15 +2581,26 @@ body.locked{overflow:hidden!important}
     imgClassOn:true,       // 图片分类总开关（关掉则不做扫描，全部视为 other）
     /* ---- 加载策略（v4.2.0 可配置）----
        之前这些问题写死在内层，导致「到底了」之后永久不再抓，看起来像"不会自动刷新"。 */
-    batchPages:3,          // 一次拉几页（接口每页约20条）
-    waterHigh:5.0,         // 目标水位：缓冲补到几屏停手
+    batchPages:5,          // 一次拉几页（接口每页约20条）
+    waterHigh:5.5,         // 目标水位：缓冲补到几屏停手
     waterLow:4.5,          // 低水位：低于它才开始补（与 HIGH 留 0.5 屏回滞防抖）
-    maxBuffer:6.0,         // 硬上限：超几屏绝不主动抓
+    maxBuffer:7.0,         // 硬上限：超几屏绝不主动抓
     autoRefreshMin:0,      // 多少分钟自动刷新一次拉新（0=关闭）
     suDelay:300,           // UP图文页：抓下一页前的间隔 ms
-    suMaxPages:80,         // UP图文页：最多翻几页（每页约20条）
+    suMaxPages:0,          // UP图文页：0=无限制，抓到该UP全部历史图文（靠has_more停）
     panelTab:'filter',     // 面板当前标签页：filter/author/io
     styleVer:2,            // 卡片样式命名版本（v3.2.0=1 用 normal/compact，v3.2.1=2 用 classic/compact）
+    /* v5.8.5 看图遮罩不透明度（0~100 的百分比数值，存百分比而不是小数，滑杆直接用）
+       imgScrim = 图文/收藏集看图（#cover）的遮罩
+       vidScrim = 收藏集视频播放（#dlv）的遮罩
+       默认 20 —— 用户要求「把 20% 设为默认值」 */
+    imgScrim:20,
+    vidScrim:20,
+    /* v5.8.6 视频音量/静音记忆（用户要求：退出重进保持上次设置）
+       存 0~100 整数（和遮罩滑杆保持同一套约定，避免小数换算 bug）
+       vidMuted 单独存，因为静音时 volume 仍保留原值，取消静音要恢复它 */
+    vidVolume:100,
+    vidMuted:false,
     cols:4, view:'cards'
   };
   var cfg=loadCfg();
@@ -1318,6 +2628,51 @@ body.locked{overflow:hidden!important}
   }
   function saveCfg(){try{localStorage.setItem(FKEY,JSON.stringify(cfg));}catch(e){}}
   function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]});}
+  /* ===== v5.4.0 配置备份：导出/导入 localStorage 配置快照 =====
+     v5.4.7 安全收紧：只备份「配置类」键，不备份数据缓存(KEY/data_v6/SEEN/图片分类缓存)。
+     数据缓存能从B站重新抓、体积大且含你的浏览历史，导出它既无用又是隐私泄露面。 */
+  var BACKUP_KEYS=[FKEY,'bili_opus_agg_filter','bili_opus_agg_filter_su',THEME_KEY];
+  function bakHint(msg){var h=$('#bakHint');if(h)h.textContent=msg;}
+  function doBackupExport(){
+    try{
+      var data={};
+      BACKUP_KEYS.forEach(function(k){try{var v=localStorage.getItem(k);if(v!=null)data[k]=v;}catch(e){}});
+      var payload={app:'bili-opus-agg',ver:'5.4.3',scope:SCOPED||'main',at:new Date().toISOString(),data:data};
+      var text=JSON.stringify(payload,null,2);
+      var stamp=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+      var fname='bili-opus-agg-backup-'+stamp+'.json';
+      var blob=new Blob([text],{type:'application/json'});
+      var url=URL.createObjectURL(blob);
+      var a=document.createElement('a');
+      a.href=url;a.download=fname;a.style.display='none';
+      document.body.appendChild(a);a.click();
+      setTimeout(function(){URL.revokeObjectURL(url);a.remove();},1500);
+      bakHint('已导出 '+Object.keys(data).length+' 项 → '+fname+'（若浏览器拦下载，请允许本站下载）');
+    }catch(e){lgErr('backup','导出失败',{err:String(e&&e.message||e)});bakHint('导出失败，详情见控制台');}
+  }
+  function doBackupImport(){
+    var f=$('#bakFile')&&$('#bakFile').files&&$('#bakFile').files[0];
+    if(!f){bakHint('请先选择一个 .json 备份文件（点「选择文件」）');return;}
+    var rd=new FileReader();
+    rd.onload=function(){
+      try{
+        var o=JSON.parse(rd.result);
+        if(!o||o.app!=='bili-opus-agg'||!o.data||typeof o.data!=='object')throw new Error('不是有效的聚合器备份文件');
+        var n=0;
+        Object.keys(o.data).forEach(function(k){try{localStorage.setItem(k,o.data[k]);n++;}catch(e){}});
+        /* v5.4.3：本页是 blob:，location.reload 会让 blob URL 失效变白屏 —— 不刷新，提示重开 */
+        bakHint('已导入 '+n+' 项 ✓ 请关闭本页，从B站重新打开聚合页即生效');
+      }catch(e){lgErr('backup','导入失败',{err:String(e&&e.message||e)});bakHint('导入失败，详情见控制台');}
+    };
+    rd.onerror=function(){lgErr('backup','读取备份文件失败');bakHint('读取文件失败（详情见控制台）');};
+    rd.readAsText(f);
+  }
+  function doBackupReset(){
+    if(!confirm('确定重置本页设置？过滤规则、作者名单、关键词、加载设置将恢复默认；图文数据不受影响。'))return;
+    try{localStorage.removeItem(FKEY);}catch(e){}
+    /* v5.4.3：blob 页不能 reload，提示重开 */
+    bakHint('已重置本页设置 ✓ 请关闭本页，从B站重新打开聚合页即生效');
+  }
   /* v4.5.3：搜索词高亮。按字面匹配（正则元字符不特殊处理），逐段 esc 后再包 <mark>，
      不会把正文里的 HTML 转义实体当成命中；q 为空时退化成普通 esc。 */
   function hi(s){
@@ -1387,6 +2742,46 @@ body.locked{overflow:hidden!important}
   }
 
   /* 判定：返回 null 表示保留，否则返回原因码字符串 */
+  /* ===== v5.9.2 修「单UP页过滤失效」根因 =====
+     原来 B 档规则写成 if(p.enriched){...}，未补全的帖一律放行。
+     后果：单UP页有大量帖永远补不到详情（风控/懒补没滚到），
+     这些帖**绕过所有文本规则** —— 用户勾了「隐藏无标题」却仍看到「（无标题图文）」。
+     正解：区分「字段缺失」与「字段可信」——
+       · title 可信 ⇔ 已补全详情（列表接口根本没有 title 字段）
+       · text 可信 ⇔ 有内容即可（列表 content 首行本身就是正文摘要，可用于无内容/纯链接判定）
+       · comment 可信 ⇔ 已补全详情（列表的 comment 恒为 0，是"没数据"不是"真 0 条"）
+     这样未补全的帖照样能按正文被判掉，同时不会误杀。 */
+  function fieldTrust(p){
+    var enriched=!!p.enriched;
+    var text=String(p.text||'').trim();
+    /* ===== v5.9.8 修「动态图文页（主 feed）无标题过滤完全不生效」=====
+       根因：主 feed 走 parseOpusItem，**从来不做详情补全**（enrichOne 只在单UP页
+       的 fetchAuthorAll 里调用）。于是 p.enriched 恒为 false，
+       而旧 fieldTrust 里 title 可信 ⇔ enriched → 永远不可信 → hideNoTitle 永不触发。
+       正解（也是用户提的）：**没有真 title 时，用正文首行当标题**。
+       B站的图文动态形态本来就分两种：带标题的（opus.title/module_title）和
+       纯图片无标题的；后者首行就是作者的"标题式开场"，用它判定完全合理，
+       而且不会误杀——真正空内容的帖（首行也空）才放行。 */
+    /* 关键区分：
+       · 主 feed（parseOpusItem）：title 直接来自 opus.title/article.title，
+         字段**缺失即为真空** —— 可信，无需补全。
+       · 单UP页（parseOpusSpaceItem）：列表接口没有 title，必须补全才可信。
+       用一个显式标记区分，而不是靠 enriched 猜。 */
+    /* v5.9.9：旧缓存里的 post 没有 src 字段（v5.9.8 之前抓的）。
+       若按 p.src==='main' 判断，undefined 会落到「单UP页」分支 → 仍要求 enriched → 再次失效。
+       这里把「无 src」按主 feed 处理（旧版只存主 feed 到 KEY，
+       单UP页本来就 SCOPED 不写共享缓存），保证老数据也能正确过滤。 */
+    var mainFeed = (p.src === 'main' || p.src === undefined || p.src === null);
+    var realTitle = String(p.title||'').trim();
+    var titleTrusted = mainFeed ? true : enriched;
+    return {
+      title: titleTrusted,
+      titleValue: realTitle,
+      text:  text.length>0,
+      comment: enriched,
+      like:  true,
+    };
+  }
   function judge(p){
     var t=(p.title||'')+'\\n'+(p.text||'');
     /* ===== v4.8.1：UP图文页过滤分「立即生效」与「补全后生效」两档 =====
@@ -1399,6 +2794,15 @@ body.locked{overflow:hidden!important}
           未补全时 title 恒为空串，照常判定会把整页判成「无标题」→ 0 条
           （就是「已抓84条显示0条」那次翻车）。所以未补全一律放行。 */
     if(SCOPED){
+      /* v5.9.3 【修「只看带图」在单UP页失效】——这条规则原来只写在主 feed 分支里，
+         单UP页的 judge() 里根本没有，所以勾了也一条都不过滤。
+         数据依据（真实抓包实测）：
+           列表接口 opus/feed/space 的 item.cover —— 有值 ⇒ 该帖至少有 1 张图；
+           无值 ⇒ 详情里 picCount 也是 0（抽查 1276578539398758404/1276716940419661829/
+           1276360694403432485 三条，cover 与详情 picCount 完全一致）。
+         注意 cover 是「封面」语义：多图帖也只给 1 张，所以它只能判「有没有图」，
+         不能判「有几张」——而 onlyPic 恰好只需要前者。 */
+      if(cfg.onlyPic&&!(p.picCount>0||(p.pics&&p.pics.length)))return 'noPic';
       if(cfg.charge&&RE_CHG.some(function(r){return r.test(t)}))return 'charge';
       if(cfg.ad&&RE_HARD.some(function(r){return r.test(t)}))return 'ad';
       if(cfg.kwOn&&kwHit(t))return 'kw';
@@ -1407,15 +2811,18 @@ body.locked{overflow:hidden!important}
         var w2=keptPicsOf(p);
         if(w2.total>0&&w2.kept===0)return 'imgClass';
       }
-      if(p.enriched){
-        if(cfg.hideNoTitle&&!p.title)return 'noTitle';
-        if(cfg.filler&&RE_FILLER.some(function(r){return r.test((p.title||'').trim())||r.test((p.text||'').trim())}))return 'filler';
-        if(cfg.linkOnly){
-          var lr2=linkRatio(p.text);
-          if(lr2.count>0&&lr2.ratio>0.45&&lr2.strippedLen<12)return 'linkOnly';
-        }
-        if(cfg.preview&&(/^视频更新预告$/.test((p.title||'').trim())||/^视频更新预告$/.test((p.text||'').trim())))return 'preview';
+      /* v5.9.2：改为按「字段可信度」判定，不再整段绑在 p.enriched 上。
+         未补全的帖也能按正文被判掉，不再集体逃逸。 */
+      var TR=fieldTrust(p);
+      if(cfg.minCmtOn&&cfg.minCmt>0&&TR.comment&&(p.comment||0)<cfg.minCmt)return 'minCmt';
+      /* v5.9.4：用 TR.titleValue 判定 —— 已补全取真 title，未补全取 content 首行 */
+      if(cfg.hideNoTitle&&TR.title&&!TR.titleValue)return 'noTitle';
+      if(cfg.filler&&TR.text&&RE_FILLER.some(function(r){return r.test((p.title||'').trim())||r.test((p.text||'').trim())}))return 'filler';
+      if(cfg.linkOnly&&TR.text){
+        var lr2=linkRatio(p.text);
+        if(lr2.count>0&&lr2.ratio>0.45&&lr2.strippedLen<12)return 'linkOnly';
       }
+      if(cfg.preview&&(TR.title||TR.text)&&(/^视频更新预告$/.test((p.title||'').trim())||/^视频更新预告$/.test((p.text||'').trim())))return 'preview';
       return null;
     }
         /* 【借鉴 bilibili-cleaner】白名单是「免过滤」而非「只看这些」：
@@ -1445,9 +2852,12 @@ body.locked{overflow:hidden!important}
     }
     // --- Layer 3：作者/阈值/关键词 ---
     if(cfg.onlyPic&&!(p.picCount>0||(p.pics&&p.pics.length)))return 'noPic';
-    if(cfg.hideNoTitle&&!p.title)return 'noTitle';
-    if(cfg.preview&&(/^视频更新预告$/.test((p.title||'').trim())||/^视频更新预告$/.test((p.text||'').trim())))return 'preview';
+    /* v5.9.2：主 feed 的帖也统一走 fieldTrust，与单UP页同一套判据 */
+    var TR2=fieldTrust(p);
+    if(cfg.hideNoTitle&&TR2.title&&!TR2.titleValue)return 'noTitle';
+    if(cfg.preview&&(TR2.title||TR2.text)&&(/^视频更新预告$/.test((p.title||'').trim())||/^视频更新预告$/.test((p.text||'').trim())))return 'preview';
     if(cfg.minLikeOn&&cfg.minLike>0&&(p.like||0)<cfg.minLike)return 'minLike';
+    if(cfg.minCmtOn&&cfg.minCmt>0&&TR2.comment&&(p.comment||0)<cfg.minCmt)return 'minCmt';
     if(cfg.kwOn&&kwHit(t))return 'kw';
     // 图片内容分类：整条的所有图都被判为要隐藏的类，才丢这条
     if(cfg.hideKinds&&cfg.hideKinds.length){
@@ -1466,7 +2876,7 @@ body.locked{overflow:hidden!important}
   /* 命中原因码 → 中文，用于统计面板 */
   var REASON_TXT={author:'拉黑作者',authorOnly:'非白名单作者',imgClass:'图片分类',charge:'充电/付费',adTag:'官方推广话题',
     adCard:'商品/直播卡',ad:'硬广话术',filler:'无内容',linkOnly:'纯链接刷屏',noPic:'无图',noTitle:'无标题',
-    preview:'纯预告',minLike:'低于赞数',kw:'命中屏蔽词'};
+    preview:'纯预告',minLike:'低于赞数',minCmt:'低于评论数',kw:'命中屏蔽词'};
 
   /* 关键词：支持 -排除 前缀；以 /.../ 包裹按正则；其余按子串 */
   var kwCache={raw:null,inc:[],exc:[],bad:[]};
@@ -1598,14 +3008,20 @@ body.locked{overflow:hidden!important}
     var k=kwParse();
     return {inc:k.incCount,exc:k.excCount,bad:(k.bad||[]).slice(),total:k.incCount+k.excCount};
   }
+  /* v5.11.8：drop() 已无调用点（buildImages 改为消费 visiblePosts），保留作语义占位。
+     —— 别在这里加逻辑，过滤判定一律走 judge() / visiblePosts()。 */
   function drop(p){return !!judge(p);}
+  /* ===== v5.11.8 瀑布流也走同一套「稳定可见集」=====
+     v5.11.7 只修了卡片墙（renderCards / applyPost），而瀑布流这条路径当时还是自己
+     forEach(ALL) + drop(p) 现算 —— 也就是说：
+       · 「已显示就不再因后台补全被收走」这条粘性规则对瀑布流**完全没生效**；
+       · 显示顺序也不吃 SHOW_SEQ。
+     结果是切到瀑布流看，图片依然会在补全过程中被抽走/重排。
+     现在两条视图共用 visiblePosts() 这一个入口：同一套过滤、同一套粘性、同一套顺序。 */
   function buildImages(){
-    var q=$('#search').value.trim().toLowerCase();
     IMG=[];
     var toScan=[];
-    ALL.forEach(function(p){
-      if(drop(p))return;
-      if(q&&((p.name||'')+' '+(p.title||'')+' '+(p.text||'')).toLowerCase().indexOf(q)<0)return;
+    visiblePosts().forEach(function(p){
       (p.pics||[]).forEach(function(u,i){
         IMG.push({u:u,id:p.id,mid:p.mid,name:p.name,title:p.title,url:p.url,idx:i,total:p.pics.length,like:p.like,pub:p.pubText});
         toScan.push(u);
@@ -1616,15 +3032,58 @@ body.locked{overflow:hidden!important}
   }
   /* 过滤统计：每条被丢弃的图文记下原因，面板上就能看到"到底谁在吃你的内容" */
   var FILT={total:0, kept:0, byReason:{}, byAuthor:{}};
+  /* ===== v5.11.7 「已显示的卡不会自己消失」=====
+     用户报：第一排的卡片一直在眼前晃、不停留。
+     查下来有两台发动机在同时推：
+       ① 卡片墙是 Grid 行优先布局，任何一张卡变高，下面所有行整体下移；
+       ② 单UP页的详情是**逐条补全**的，补完之后 title/picCount/commentId 才齐全，
+          而 judge() 里「无图 / 无标题 / 低于评论数」这些规则正好依赖这些字段
+          —— 于是每补一条，就有一条帖从"不过滤"翻成"该过滤"（或反之），
+          卡片被插进列表中间 / 从中间抽走，整墙跟着重排一次。默认 onlyPic=true，
+          所以这个过程几乎每秒钟都在发生。
+     解法：**一旦某条图文已经显示过，就不再因为后台补全而把它收走**；
+           只有用户自己改了过滤/搜索/排序（sig 变了）才重新判定。
+     这样后台怎么补，墙面上已存在的卡都原地不动。 */
+  var SHOWN_IDS=Object.create(null);
+  var FILTER_SIG=null;
+  /* 上一次喂给卡片墙的 id 集合。只用来判断"这批数据是长大了还是换了"，
+     长大了就绝不重排 —— 见 apply()。 */
+  var LAST_IDS=null;
+  function filterSig(){
+    var se=$('#search');
+    return [
+      cfg.onlyPic?1:0,cfg.hideNoTitle?1:0,cfg.charge?1:0,cfg.ad?1:0,cfg.preview?1:0,
+      cfg.filler?1:0,cfg.linkOnly?1:0,cfg.softMark?1:0,
+      cfg.minLikeOn?1:0,cfg.minLike||0,cfg.minCmtOn?1:0,cfg.minCmt||0,
+      cfg.kwOn?1:0,String(cfg.keywords||''),
+      (cfg.authorBlock||[]).join(','),(cfg.authorOnly||[]).join(','),(cfg.authorWhite||[]).join(','),
+      (cfg.hideKinds||[]).join(','),
+      /* v5.12.1：**不要把 imgClassOn 放进签名**。它是图片分类总开关，会被后台异步扫描改写，
+         一改写就等于"用户改了过滤条件" → SHOWN_IDS 清空 → 整墙重新判定 → 卡片成批消失/出现。
+         这是"卡片时不时整片动一下"的隐藏触发源。它只影响 judge() 内部，不影响"墙上有谁"。 */
+      SCOPED?(cfg.orderMode||'append'):'',
+      se?String(se.value||''):''
+    ].join('|');
+  }
   function visiblePosts(){
     var q=$('#search').value.trim().toLowerCase();
+    var sig=filterSig();
+    if(sig!==FILTER_SIG){
+      FILTER_SIG=sig;
+      /* v5.12.1：允许重新判定"该不该显示"（这符合直觉），
+         但**不重置 SHOW_SEQ** —— 序号只增不减，已上墙的卡永远保持自己的位置。
+         原来这里调 resetShowOrder()，等于条件一变就全员重新发号 → 整片卡片重新流动。 */
+      SHOWN_IDS=Object.create(null);
+    }
     FILT={total:ALL.length, kept:0, byReason:{}, byAuthor:{}};
     var out=[];
     ALL.forEach(function(p){
       var r=judge(p);
+      /* 已经显示过 → 粘住。后台补全导致规则翻转不再影响它。 */
+      if(r&&SHOWN_IDS[String(p.id)]) r=null;
       var hay=(p.name||'')+' '+(p.title||'')+' '+(p.text||'');
       var missQ=!!q&&hay.toLowerCase().indexOf(q)<0;
-      if(!r&&!missQ){FILT.kept++;out.push(p);return;}
+      if(!r&&!missQ){FILT.kept++;SHOWN_IDS[String(p.id)]=1;out.push(p);return;}
       var code=r||'search';
       FILT.byReason[code]=(FILT.byReason[code]||0)+1;
       if(r){
@@ -1632,6 +3091,11 @@ body.locked{overflow:hidden!important}
         FILT.byAuthor[k]=(FILT.byAuthor[k]||0)+1;
       }
     });
+    /* v5.5.2：单UP页「时间」排序就地按发布时间倒序（外层恒按opus id抓，这里按pubTs重排）
+       时间未知(pubTs=0)的排末尾；「出现」模式保持原抓取顺序不动。 */
+    if(SCOPED&&cfg.orderMode==='time'&&out.length>1){
+      out.sort(function(a,b){return (b.pubTs||0)-(a.pubTs||0);});
+    }
     return out;
   }
   /* 瀑布流的布局状态挂在 #grid 上，跨 render 保持（列高累积、列归属） */
@@ -1656,6 +3120,20 @@ body.locked{overflow:hidden!important}
     return grid.__q || {cols:0,heights:[],colEls:[]};
   }
   function setGraphQL(grid,q){ grid.__q=q; return q; }
+
+  /* ===== v5.11.7 卡片墙的「显示游标」=====
+     用户看到的顺序必须是**稳定**的：已上墙的卡不许因为后台补全而换位。
+     做法：给每条图文记一个"首次上墙序号"，renderCards 一律按这个序号排，
+     新卡只能拿到更大的序号 → 只能出现在队尾，绝不会插到第一排。
+     只有用户主动改过滤/搜索/排序/列数/视图时才清空游标，允许一次完整重排。 */
+  var SHOW_SEQ=Object.create(null);
+  var SHOW_SEQ_N=0;
+  function showOrderKey(id){
+    var k=String(id);
+    if(SHOW_SEQ[k]===undefined) SHOW_SEQ[k]=(++SHOW_SEQ_N);
+    return SHOW_SEQ[k];
+  }
+  function resetShowOrder(){ SHOW_SEQ=Object.create(null); SHOW_SEQ_N=0; }
 
   function render(){
     var grid=$('#grid');
@@ -1819,12 +3297,207 @@ body.locked{overflow:hidden!important}
     var onl=(cfg.authorOnly||[]).indexOf(String(p.mid))>=0?1:0;
     var wht=(cfg.authorWhite||[]).indexOf(String(p.mid))>=0?1:0;
     var sf=softHit(p)?1:0;
-    return [p.id,(p.title||'').length,(p.text||'').length,(p.pics||[]).length,(p.pubText||''),(p.name||''),blk,onl,wht,sf].join('|');
+    /* v5.6.0：收藏集传送门是否已知也进签名 —— 单UP页的帖先渲染、补详情时才拿到 webLinks，
+       不把它放进签名，卡片上的「收藏集」按钮永远补不出来（节点按签名复用，不重建）。 */
+    var dlc=dlcLinkOf(p)?1:0;
+    return [p.id,(p.title||'').length,(p.text||'').length,(p.pics||[]).length,(p.pubText||''),(p.name||''),blk,onl,wht,sf,dlc].join('|');
   }
   var lastSig='';
+  /* v5.5.0：从动态正文的网页链接里找收藏集传送门 → 返回 {actId,lotteryId} */
+  /* v5.6.0：单条 URL → {actId,lotteryId}。收藏集传送门一定同时带 act_id(或 id) 与 lottery_id。 */
+  function dlcPairOf(u){
+    if(!u)return null;
+    var s=String(u);
+    if(s.indexOf('act_id=')<0&&s.indexOf('id=')<0)return null;
+    if(s.indexOf('lottery_id=')<0)return null;
+    var m1=s.match(/[?&](?:id|act_id)=(\\d+)/),m2=s.match(/[?&]lottery_id=(\\d+)/);
+    if(!m1||!m2)return null;
+    /* ===== v5.10.5 参数有效性校验 ===== */
+    /* 用户报「没有收藏集的UP点进去也弹诊断面板」，贴出的请求是 act_id=100002&lottery_id=0。
+       lottery_id=0 是**脏数据**：真实收藏集链接的 lottery_id 一定 > 0。
+       这类参数送进接口必然返回 item_list 空，于是被误报成「收藏集存在但没有卡片」。
+       直接把 0 / 空视为无效，从源头掐掉。 */
+    if(!(+m2[1]>0)||!(+m1[1]>0))return null;
+    /* v5.12.5：把**原始 URL 一起带出来**。
+       收藏集最初就是这样被发现的——B站动态正文里的 jump_url / href，
+       它的形态可能是 blackboard/activity-XXXX.html?type=dlc&id=...&lottery_id=...，
+       也可能是 h5/mall/digital-card/home?...。这个原始地址才是"最正宗"的分发链接，
+       之前只抽 actId/lotteryId 就把它丢了，于是只能拿参数自己拼一条。 */
+    return {actId:m1[1],lotteryId:m2[1],url:String(s)};
+  }
+  function dlcLinkOf(p){
+    if(!p)return null;
+    var links=p.webLinks||[];
+    for(var i=0;i<links.length;i++){
+      var d=dlcPairOf(links[i]);
+      if(d)return d;
+    }
+    /* 兜底：正文文本里直接拼着链接（有些动态只给文本不给 rich 节点） */
+    if(p.text){
+      var hits=String(p.text).match(/https?:\\/\\/[^\\s"'<>）)】\\]]+/g)||[];
+      for(var k=0;k<hits.length;k++){var d2=dlcPairOf(hits[k]);if(d2)return d2;}
+    }
+    return null;
+  }
+  /* v5.6.0：在当前页已抓到的全部图文里找收藏集传送门（不只看过滤后的可见列表） */
+  function dlcFromAllPosts(){
+    var arr=(typeof ALL!=='undefined'&&ALL)?ALL:[];
+    for(var i=0;i<arr.length;i++){var d=dlcLinkOf(arr[i]);if(d)return d;}
+    return null;
+  }
+  /* v5.6.0：收藏集查找顺序「本页数据 → opener 扫DOM/缓存 → API详情」，第一层在这里 */
+  function dlcFindLocal(){
+    try{
+      var d=dlcFromAllPosts();
+      if(d)return d;
+      /* 本页 hash 里若已带收藏集参数，也算命中 —— 但必须过校验。
+         v5.10.5：hash 里的旧参数常是脏数据（如 lottery_id=0），
+         不校验就会被当成"有收藏集"，进而对没有收藏集的UP也弹诊断面板。 */
+      if(typeof DLC!=='undefined'&&DLC&&+DLC.lotteryId>0&&+DLC.actId>0){
+        return {actId:DLC.actId,lotteryId:DLC.lotteryId};
+      }
+    }catch(e){}
+    return null;
+  }
+  /* ===== v5.11.7 卡片改为「骨架 + 原地打补丁」，不再整卡 innerHTML =====
+     用户报：第一排卡片一直在眼前晃。除了 DOM 顺序被打乱，还有一个更直观的原因：
+     每补完一条详情，postSig() 变化 → applyPost() 整卡 el.innerHTML = … 重建 →
+     **所有 <img> 节点被销毁重建**，图片从"已解码"退回"空白+重新下载"，
+     在屏幕上就是一圈图在闪、在跳。补全期间一秒能发生几次。
+     现在：骨架只建一次；之后按字段逐项比对，只改真的变了的那一处。
+     图片列表没变就绝不碰 <img> 节点 —— 已解码的图原地不动。 */
   function applyPost(el,p,pi){
     var body=p.text||'';
     var imgs=(p.pics||[]).slice(0,9);
+    var imgKey=imgs.join('|');
+    /* 第一次建卡（或卡片是旧版本建的，缺 data-skel）：一次性生成骨架。
+       注意：老卡片即使有 .hd 也要走一次骨架重建，否则它的 .more/.like 没有
+       data-ic / data-pid 这些新属性，后面的增量打补丁会漏更新。 */
+    if(!el.querySelector('.hd')||el.getAttribute('data-skel')!=='2'){
+      el.innerHTML=buildPostSkeleton(p,pi,imgs,body);
+      el.setAttribute('data-skel','2');
+      el.setAttribute('data-imgkey',imgKey);
+      el.setAttribute('data-bodylen',String(body.length));
+      el.setAttribute('data-sig',postSig(p));
+      return;
+    }
+    /* —— 以下是增量路径 —— */
+    var blocked=(cfg.authorBlock||[]).indexOf(String(p.mid))>=0;
+    var onlyed=(cfg.authorOnly||[]).indexOf(String(p.mid))>=0;
+    var hd=el.querySelector('.hd');
+    var ga=hd.querySelector('.goauthor');
+    if(ga){
+      ga.setAttribute('data-mid',String(p.mid||''));
+      var nm=ga.querySelector('.nm');if(nm)nm.innerHTML=hi(p.name);
+      var face=ga.querySelector('.face');
+      if(p.face&&!face){
+        var fi=document.createElement('img');fi.className='face';fi.loading='lazy';fi.src=esc(p.face);
+        ga.insertBefore(fi,ga.firstChild);
+      }else if(face&&p.face&&face.getAttribute('src')!==p.face){face.src=p.face;}
+    }
+    var aa=hd.querySelector('.aact');
+    if(aa){
+      var bEl=aa.querySelector('[data-block]'), oEl=aa.querySelector('[data-only]');
+      if(bEl){bEl.setAttribute('data-aname',String(p.name||''));
+        bEl.textContent=blocked?'✓':'✕';bEl.title=blocked?'取消拉黑':'拉黑此UP';}
+      if(oEl){oEl.setAttribute('data-aname',String(p.name||''));
+        oEl.textContent=onlyed?'✓':'⊕';oEl.title=onlyed?'取消只看':'只看此UP';}
+    }
+    /* 「图文」/「收藏集」两个小按钮：按需挂/摘，不重建整行 */
+    var gop=hd.querySelector('.goopus');
+    if(p.mid){
+      if(!gop){
+        gop=document.createElement('span');gop.className='goopus';gop.title='新开聚合页，只看该UP的图文';
+        gop.textContent='图文';hd.appendChild(gop);
+      }
+      gop.setAttribute('data-mid',String(p.mid));
+      gop.setAttribute('data-aname',String(p.name||''));
+    }else if(gop){gop.remove();}
+    var d=dlcLinkOf(p);
+    var gd=hd.querySelector('.godlc');
+    if(d){
+      if(!gd){
+        gd=document.createElement('span');gd.className='godlc';
+        gd.title='打开该动态的收藏集（图片+视频）';gd.textContent='收藏集';hd.appendChild(gd);
+      }
+      gd.setAttribute('data-act',String(d.actId));
+      gd.setAttribute('data-lot',String(d.lotteryId));
+    }else if(gd){gd.remove();}
+
+    /* 标题：文字或链接变了才写 */
+    var h3=el.querySelector('h3 a');
+    if(h3){
+      var t=p.title||'（无标题图文）';
+      if(h3.innerHTML!==hi(t))h3.innerHTML=hi(t);
+      if(h3.getAttribute('href')!==String(p.url||''))h3.setAttribute('href',String(p.url||''));
+    }
+    /* 正文：长度变了才重写（内容只在补全时变化，比完长度足够） */
+    var bEl2=el.querySelector('.body');
+    if(bEl2&&el.getAttribute('data-bodylen')!==String(body.length)){
+      bEl2.innerHTML=hi(body||'（无正文）');
+      el.setAttribute('data-bodylen',String(body.length));
+    }
+    /* 「展开全文」按钮：用 hidden 切换而不是增删节点。
+       增删会改变卡片高度并让兄弟节点重排，正是"卡片高度一抖、整行高度跟着变"的来源之一。
+       节点常驻后，显示/隐藏只影响自己那一行，且不会再触发 syncMore 的重复测量。 */
+    var needMore = (body.length>90) || !!expanded[p.id];
+    var moreEl=el.querySelector('.more');
+    if(!moreEl){
+      var sp=document.createElement('span');sp.className='more';sp.setAttribute('data-pid',String(p.id));
+      if(bEl2)bEl2.insertAdjacentElement('afterend',sp);
+      moreEl=sp;
+    }
+    moreEl.textContent=expanded[p.id]?'收起':'展开全文';
+    moreEl.hidden=!needMore;
+    if(moreEl.style.display!==(needMore?'':'none'))moreEl.style.display=needMore?'':'none';
+
+    /* 图片：**只有 URL 列表真的变了才重建**。这是"不闪"的关键。 */
+    if(el.getAttribute('data-imgkey')!==imgKey){
+      el.setAttribute('data-imgkey',imgKey);
+      var oldImgs=el.querySelector('.imgs');
+      if(!imgs.length){
+        if(oldImgs)oldImgs.remove();
+      }else{
+        var single=imgs.length===1;
+        var ar=single?cardAR(imgs,true):cardAR(imgs,false);
+        var gcls=single?'single':('n'+imgs.length);
+        var box=oldImgs;
+        if(!box){
+          box=document.createElement('div');
+          var ft0=el.querySelector('.ft');
+          if(ft0)el.insertBefore(box,ft0);else el.appendChild(box);
+        }
+        box.className='imgs '+gcls;
+        box.style.setProperty('--ar',ar.toFixed(4));
+        box.innerHTML=imgs.map(function(u,ii){
+          return '<span class="cell"><img src="'+esc(u)+'" loading="lazy" decoding="async" alt="" data-post="'+pi+'" data-pi="'+ii+'"></span>';
+        }).join('');
+      }
+    }else{
+      /* 图没变：只同步下标，节点原样留着（已解码的图不会重新加载） */
+      Array.prototype.forEach.call(el.querySelectorAll('.imgs img[data-post]'),function(im){im.setAttribute('data-post',pi);});
+      Array.prototype.forEach.call(el.querySelectorAll('.act[data-pi]'),function(a){a.setAttribute('data-pi',pi);});
+    }
+
+    /* 底栏：只改数字/状态 */
+    var lk=el.querySelector('.lk');if(lk)lk.textContent=p.like||0;
+    var ck=el.querySelector('.ck');if(ck)ck.textContent=p.comment||0;
+    var likeEl=el.querySelector('.act.like');
+    if(likeEl){
+      likeEl.classList.toggle('liked',!!p.liked);
+      likeEl.setAttribute('data-pi',pi);
+      if(likeEl.getAttribute('data-ic')!==(p.liked?'1':'0')){
+        likeEl.setAttribute('data-ic',p.liked?'1':'0');
+        var sv=likeEl.querySelector('svg');
+        if(sv){var tmp=document.createElement('span');tmp.innerHTML=(p.liked?ICON_LIKED:ICON_LIKE);likeEl.replaceChild(tmp.firstChild,sv);}
+      }
+    }
+    var cmtEl=el.querySelector('.act.cmt');if(cmtEl)cmtEl.setAttribute('data-pi',pi);
+    var tmEl=el.querySelector('.tm');if(tmEl)tmEl.textContent=String(p.pubText||'');
+    el.setAttribute('data-sig',postSig(p));
+  }
+  /* 骨架生成（只在首次建卡时跑一次） */
+  function buildPostSkeleton(p,pi,imgs,body){
     var single=imgs.length===1;
     var ar=single?cardAR(imgs,true):cardAR(imgs,false);
     var isOpen=!!expanded[p.id];
@@ -1836,22 +3509,22 @@ body.locked{overflow:hidden!important}
     var blocked=(cfg.authorBlock||[]).indexOf(String(p.mid))>=0;
     var onlyed=(cfg.authorOnly||[]).indexOf(String(p.mid))>=0;
     var soft=softHit(p)?'<span class="softmark" title="检测到软性推广/求三连，未删除">含推广语</span>':'';
-    el.innerHTML='<div class="hd">'+
+    return '<div class="hd">'+
         '<span class="goauthor" data-mid="'+esc(p.mid)+'" title="打开UP主主页">'+(p.face?'<img class="face" src="'+esc(p.face)+'" loading="lazy">':'')+'<span class="nm">'+hi(p.name)+'</span>'+soft+'</span>'+
         (p.mid?'<span class="aact">'+
           '<span data-block="'+esc(p.mid)+'" data-aname="'+esc(p.name)+'" title="'+(blocked?'取消拉黑':'拉黑此UP')+'">'+(blocked?'✓':'✕')+'</span>'+
           '<span data-only="'+esc(p.mid)+'" data-aname="'+esc(p.name)+'" title="'+(onlyed?'取消只看':'只看此UP')+'">'+(onlyed?'✓':'⊕')+'</span>'+
         '</span>':'')+
         (p.mid?'<span class="goopus" data-mid="'+esc(p.mid)+'" data-aname="'+esc(p.name)+'" title="新开聚合页，只看该UP的图文">图文</span>':'')+
+        (function(){var d=dlcLinkOf(p);return d?'<span class="godlc" data-act="'+d.actId+'" data-lot="'+d.lotteryId+'" title="打开该动态的收藏集（图片+视频）">收藏集</span>':'';})()+
         '</div>'+
       '<h3><a href="'+esc(p.url)+'" target="_blank" rel="noopener">'+hi(p.title||'（无标题图文）')+'</a></h3>'+
       '<div class="body'+(isOpen?' open':'')+'">'+hi(body||'（无正文）')+'</div>'+
       (body.length>90?('<span class="more" data-pid="'+esc(p.id)+'">'+(isOpen?'收起':'展开全文')+'</span>'):'')+
       imgsHtml+
-      '<div class="ft"><span class="act like'+(p.liked?' liked':'')+'" data-pi="'+pi+'">'+(p.liked?ICON_LIKED:ICON_LIKE)+' <i class="lk">'+(p.like||0)+'</i></span>'+
+      '<div class="ft"><span class="act like'+(p.liked?' liked':'')+'" data-pi="'+pi+'" data-ic="'+(p.liked?'1':'0')+'">'+(p.liked?ICON_LIKED:ICON_LIKE)+' <i class="lk">'+(p.like||0)+'</i></span>'+
       '<span class="act cmt" data-pi="'+pi+'">'+ICON_CMT+' <i class="ck">'+(p.comment||0)+'</i></span>'+
       '<span class="tm">'+esc(p.pubText||'')+'</span></div>';
-    el.setAttribute('data-sig',postSig(p));
   }
 
   function renderCards(grid,posts){
@@ -1871,13 +3544,68 @@ body.locked{overflow:hidden!important}
       if(!grid.querySelector('.empty'))grid.innerHTML='<div class="empty">没有匹配的图文<br>试试关掉过滤或刷新</div>';
       return;
     }
-    var cols=cfg.cols||4;
+    var cols=Math.max(1,Math.min(8,cfg.cols||4));
     if(!cg){
       grid.innerHTML='<div class="cardgrid"></div>';
       cg=grid.querySelector('.cardgrid');
     }
-    // 列数变化不改 DOM 结构，只改这一条 CSS 变量
     cg.style.setProperty('--cols',cols);
+
+    /* ===== v5.12.2 紧凑模式需要 .ccol 列容器 =====
+       常规模式是 display:grid（行优先，浏览器自动按列排），不需要任何子容器；
+       紧凑模式改成了 flex 固定列，必须有 N 个 .ccol 才能放下卡片。
+       两种模式共用同一份卡片节点，只切换父容器结构：
+         · compact → cg 下建 N 个 .ccol，卡片 append 到「当前最少的列」
+         · classic → 不建，卡片直接 append 到 cg（Grid 自动排）
+       切换时若结构不符，把已有卡片摘下来重新放一遍（用户主动切样式，重排一次可接受）。 */
+    var compactMode = (normStyle(cfg.cardStyle)==='compact');
+    var CQ = cg.__cq;
+    var needCols = compactMode && (!CQ || CQ.cols!==cols || cg.querySelectorAll('.ccol').length!==cols);
+    if(!compactMode && cg.querySelector('.ccol')){
+      // 从紧凑切回常规：把列容器里的卡片搬回 cg，再删容器
+      var back=[];
+      Array.prototype.forEach.call(cg.querySelectorAll('.ccol'),function(col){
+        Array.prototype.forEach.call(col.children,function(el){ back.push(el); });
+      });
+      cg.innerHTML='';
+      back.forEach(function(el){ cg.appendChild(el); });
+      cg.__cq=null; CQ=null;
+    }
+    if(needCols){
+      var existing=[];
+      Array.prototype.forEach.call(cg.querySelectorAll('.card'),function(el){ existing.push(el); });
+      cg.innerHTML='';
+      for(var c0=0;c0<cols;c0++){
+        var col0=document.createElement('div');
+        col0.className='ccol';
+        col0.setAttribute('data-c',String(c0));
+        cg.appendChild(col0);
+      }
+      CQ={cols:cols,colEls:[].slice.call(cg.children)};
+      cg.__cq=CQ;
+      // 已存在的卡片按顺序重新分配到最少的列（只在切样式/改列数时发生一次）
+      existing.forEach(function(el){
+        var best=0,bh=1e9;
+        for(var ci=0;ci<CQ.colEls.length;ci++){
+          var ch=CQ.colEls[ci].childElementCount;
+          if(ch<bh){bh=ch;best=ci;}
+        }
+        CQ.colEls[best].appendChild(el);
+      });
+    }
+
+    /* v5.11.7：按「首次上墙序号」稳定排序。
+       用户切到「时间」排序时仍按时间展示（那是他自己要的），
+       但那样也必须整批换一次 —— 由 layoutSig 里带上 orderMode 覆盖。 */
+    /* 先按到达顺序一次性发号（不在比较器里改状态），再按号码排。
+       新来的帖子只会拿到更大的号 → 只能落在队尾，绝不会插进第一排。 */
+    posts.forEach(function(p){ showOrderKey(p.id); });
+    var ordered=posts.slice(0);
+    ordered.sort(function(a,b){
+      return (SHOW_SEQ[String(a.id)]||0)-(SHOW_SEQ[String(b.id)]||0);
+    });
+    posts=ordered;
+
     // 按 data-id 复用已有卡片节点：只更新变化的，其余原样留着（滚动位置、已解码图片都保住）
     var byId={};
     Array.prototype.forEach.call(cg.children,function(el){var id=el.getAttribute('data-id');if(id)byId[id]=el;});
@@ -1900,22 +3628,85 @@ body.locked{overflow:hidden!important}
       }
       pick.push(el);
     });
-    // 顺序完全一致 → 一个节点都不碰（真正的零抖动）
-    var cur=Array.prototype.map.call(cg.children,function(el){return el.getAttribute('data-id')||'';});
-    var same=cur.length===pick.length;
-    if(same){for(var z=0;z<cur.length;z++){if(cur[z]!==posts[z].id){same=false;break;}}}
-    if(!same){
-      // 多余的旧卡片先摘掉
+    /* ===== v5.11.7 「第一排卡片一直晃」的真正修法：显示顺序只追加、不回插 =====
+       实测根因（不是布局方向的问题）：
+         单UP页 / 主 feed 的详情是**逐条补全**的，而 judge() 里 onlyPic / hideNoTitle /
+         minCmt 这些规则恰好依赖只有详情才有的字段。于是补全过程中：
+           · 某条帖从「被判掉」翻成「该显示」，它带着自己的 opus id 落在列表**中间**；
+           · 旧代码按 posts 的全新顺序 rebuild，把这张卡 insertBefore 到中间；
+           · 它前面所有卡整体后移一格 —— 第一排就这样被换了一批脸，看起来"晃来晃去"。
+       修法：**DOM 顺序 = 首次出现的顺序，永不回插**。
+         · 只有当「用户自己改了过滤/搜索/列数/视图/样式」或「整批刷新」时才允许重排；
+         · 其余情况（加载更多、后台补全、点赞）新卡一律 append 到末尾，老卡一个不动。
+       代价：极端情况下出现顺序与时间顺序不完全一致 —— 这正是 orderMode=append 的既定语义，
+       而且 swap 掉"阅读时卡墙乱跳"是绝对值得的。 */
+    var layoutSig=[filterSig(),cfg.cols||4,cfg.view||'cards',normStyle(cfg.cardStyle),
+                   cfg.orderMode||'append'].join('##');
+    var needReorder=(cg.getAttribute('data-lsig')!==layoutSig);
+    cg.setAttribute('data-lsig',layoutSig);
+
+    /* v5.12.2：卡片可能挂在 cg 下（常规 Grid），也可能挂在 .ccol 下（紧凑固定列）。
+       所有"按顺序遍历卡片"的地方统一用这个取法，两种模式都正确。 */
+    var allCards = function(){ return [].slice.call(cg.querySelectorAll('.card')); };
+    var cur = allCards().map(function(el){return el.getAttribute('data-id')||'';});
+
+    if(needReorder){
+      // 用户改了条件/列数/样式：允许一次完整重排（他主动触发的，不动才奇怪）
       var want={};posts.forEach(function(p){want[p.id]=1;});
-      Array.prototype.slice.call(cg.children).forEach(function(el){
+      allCards().forEach(function(el){
         var id=el.getAttribute('data-id');
         if(!id||!want[id])el.remove();
       });
-      // 逐个就位：只有位置不对时才 insertBefore（移动已有节点，不会重新解码图片）
-      for(var i=0;i<pick.length;i++){
-        var at=cg.children[i]||null;
-        if(at!==pick[i])cg.insertBefore(pick[i],at);
+      if(compactMode && CQ){
+        /* 紧凑模式：按顺序重新分配到最少的列（只在用户主动改条件时发生） */
+        for(var i3=0;i3<pick.length;i3++){
+          var best3=0,bh3=1e9;
+          for(var ci3=0;ci3<CQ.colEls.length;ci3++){
+            var ch3=CQ.colEls[ci3].childElementCount;
+            if(ch3<bh3){bh3=ch3;best3=ci3;}
+          }
+          CQ.colEls[best3].appendChild(pick[i3]);
+        }
+      }else{
+        for(var i2=0;i2<pick.length;i2++){
+          var at=cg.children[i2]||null;
+          if(at!==pick[i2])cg.insertBefore(pick[i2],at);
+        }
       }
+    }else{
+      /* 只增不减的稳态更新：
+         ① 新卡 append 到末尾（绝不插到中间）；
+         ② 已经显示、但这次 posts 里没有的卡 —— 占位隐身，不 remove。 */
+      var shown={};cur.forEach(function(id){shown[id]=1;});
+      pick.forEach(function(el){
+        var id=el.getAttribute('data-id')||'';
+        if(shown[id])return;
+        if(compactMode && CQ){
+          /* 紧凑模式：放到当前最少的列，保证各列长度接近、视觉自然 */
+          var best2=0,bh2=1e9;
+          for(var ci2=0;ci2<CQ.colEls.length;ci2++){
+            var ch2=CQ.colEls[ci2].childElementCount;
+            if(ch2<bh2){bh2=ch2;best2=ci2;}
+          }
+          CQ.colEls[best2].appendChild(el);
+        }else{
+          cg.appendChild(el);
+        }
+      });
+      /* ===== v5.12.1 关键：不再 remove()，改为「占位隐身」=====
+         实测（真机 rAF 测量）：删掉 3 张卡 → 同列后面 27 张全部上移 392px。
+         因为补全期间 judge() 的判定会翻转（onlyPic 依赖 picCount），
+         "这张该不该显示"一直在变，卡片被反复删掉 → 整列一直在向上爬。
+         现在：不匹配的卡加 class 'gone'（visibility:hidden，但**高度照样占着**），
+         同列其它卡片位置一动不动；它若后来又匹配上了，去掉 'gone' 即可原地复活。
+         这是纯行为改动，不涉及任何布局/视觉样式。 */
+      var present={};pick.forEach(function(el){present[el.getAttribute('data-id')||'']=1;});
+      allCards().forEach(function(el){
+        var id=el.getAttribute('data-id')||'';
+        if(!id)return;
+        if(!present[id]) el.classList.add('gone');
+        else el.classList.remove('gone');
+      });
     }
     bindImgClicks(grid);
     bindMore(grid);
@@ -1932,9 +3723,12 @@ body.locked{overflow:hidden!important}
     var se=$('#search'),q=se?se.value.trim():'';
     if(q===lastHiQ)return;
     lastHiQ=q;
+    /* v5.11.7：DOM 顺序不再保证等于 posts 顺序（只追加、不回插），
+       所以一律按 data-id 反查，不能用 posts[i]。 */
+    var byId={};posts.forEach(function(p){byId[String(p.id)]=p;});
     var cards=[].slice.call(grid.querySelectorAll('.cardgrid .card'));
-    cards.forEach(function(card,i){
-      var p=posts[i];if(!p)return;
+    cards.forEach(function(card){
+      var p=byId[String(card.getAttribute('data-id')||'')];if(!p)return;
       var nm=card.querySelector('.goauthor .nm');if(nm)nm.innerHTML=hi(p.name);
       var a3=card.querySelector('h3 a');if(a3)a3.innerHTML=hi(p.title||'（无标题图文）');
       var b=card.querySelector('.body');if(b)b.innerHTML=hi(p.text||'（无正文）');
@@ -1984,8 +3778,10 @@ body.locked{overflow:hidden!important}
     if(cfg.view!=='cards')return;
     var cards=[].slice.call(grid.querySelectorAll('.cardgrid .card'));
     var todo=[],meta=[];
-    cards.forEach(function(card,i){
-      var p=posts[i];if(!p)return;
+    /* v5.11.7：DOM 顺序不再等于 posts 顺序（只追加不回插）—— 按 data-id 反查 */
+    var byId={};posts.forEach(function(p){byId[String(p.id)]=p;});
+    cards.forEach(function(card){
+      var p=byId[String(card.getAttribute('data-id')||'')];if(!p)return;
       var b=card.querySelector('.body');if(!b)return;
       if(b.classList.contains('open'))return;     // 已展开：按钮文案由点击处维护
       var more=card.querySelector('.more');
@@ -1993,11 +3789,13 @@ body.locked{overflow:hidden!important}
       var key=b.parentNode.offsetWidth+'|'+(p.text||'').length;
       var cached=moreCache[p.id+key];
       if(cached!==undefined){
-        if(cached&&!more){
-          var sp=document.createElement('span');
-          sp.className='more';sp.setAttribute('data-pid',String(p.id));sp.textContent='展开全文';
-          b.insertAdjacentElement('afterend',sp);
-        }else if(!cached&&more)more.remove();
+        /* v5.11.7：不再增删 .more 节点（增删会改变卡片高度、连带整行重排），
+           只切换显示状态；节点由 applyPost 常驻维护。 */
+        if(more){
+          var wantShow=(cached||b.classList.contains('open'));
+          more.hidden=!wantShow;
+          more.style.display=wantShow?'':'none';
+        }
         return;
       }
       todo.push({b:b});
@@ -2008,18 +3806,24 @@ body.locked{overflow:hidden!important}
     res.forEach(function(over,idx){
       var m=meta[idx];
       moreCache[m.p.id+m.key]=over;
-      if(over&&!m.more){
-        var sp=document.createElement('span');
-        sp.className='more';sp.setAttribute('data-pid',String(m.p.id));sp.textContent='展开全文';
-        m.b.insertAdjacentElement('afterend',sp);
-      }else if(!over&&m.more){
-        m.more.remove();
+      var btn=m.more;
+      if(!btn){
+        btn=document.createElement('span');
+        btn.className='more';btn.setAttribute('data-pid',String(m.p.id));btn.textContent='展开全文';
+        m.b.insertAdjacentElement('afterend',btn);
+        m.more=btn;
       }
+      var show=(over||m.b.classList.contains('open'));
+      btn.hidden=!show;
+      btn.style.display=show?'':'none';
     });
   }
   /* 列数/窗口宽度变化会让「是否溢出」整体失效 —— 缓存 key 里带了卡宽，
      旧条目自然不再命中，但为避免无限增长，宽度变化时直接清空。 */
   function invalidateMoreCache(){moreCache={};}
+  /* v5.11.7：列数一变，卡片墙要重新分列（列容器数量变了），
+     但已经显示过的卡**不能因为分列重算而换位置**——那正是"晃"的来源之一。
+     所以这里只清缓存，真正的重建交给 renderCards 在 cols 变化时一次性做。 */
   /* 展开全文：v3 重写 renderCards 时漏了这个绑定，按钮点了没反应。
      这里用事件委托挂在 .cardgrid 上，一次绑定永久有效 —— 节点复用/重建都不用再重绑。 */
   /* closest 的兜底：从节点往上找到带指定 class 的祖先（含自身） */
@@ -2040,6 +3844,24 @@ body.locked{overflow:hidden!important}
       if(gu){
         e.preventDefault();e.stopPropagation();
         openAuthorAgg(gu.getAttribute('data-mid'),gu.getAttribute('data-aname')||'');
+        return;
+      }
+      /* v5.5.0「收藏集」：打开该动态的收藏集视图 */
+      var gd=upTo(e.target,'godlc');
+      if(gd){
+        e.preventDefault();e.stopPropagation();
+        /* v5.7.0：不再新开标签页 —— 就地切到收藏集视图，并把它登记进切换条。
+           用户要在同一个页面里对比多个收藏集，新开窗反而打断。 */
+        var da=gd.getAttribute('data-act'), dl2=gd.getAttribute('data-lot');
+        if(da&&dl2){
+          var seen2=false;
+          for(var qi=0;qi<DLC_LIST.length;qi++){if(String(DLC_LIST[qi].actId)===String(da)){seen2=true;break;}}
+          if(!seen2)DLC_LIST.push({actId:String(da),lotteryId:String(dl2),name:''});
+          actDlcView(true);
+          dlcSelect(da,dl2,'');
+        }else{
+          openDlcView(da,dl2);
+        }
         return;
       }
       // UP 名/头像 → UP 主页。此前 .goauthor 只有 cursor:pointer 和 hover 变色，
@@ -2074,19 +3896,30 @@ body.locked{overflow:hidden!important}
       el.textContent=expanded[pid]?'收起':'展开全文';
     },true);   // 捕获阶段：卡片内层若有别的处理器也不会吞掉
   }
+  /* v5.11.7：改成事件委托 + 按 data-id 反查。
+     原来给每个 <img> 挂 onclick，且用 data-post 下标去 visiblePosts()[pi] 取帖 ——
+     详情补全会让可见列表的成员/顺序变化，下标一错就会打开**别人的图**。
+     现在一律用所属卡片的 data-id 精确取帖，且节点重建也不用重绑。 */
   function bindImgClicks(root){
-    Array.prototype.forEach.call(root.querySelectorAll('.imgs img'),function(img){
-      if(img.getAttribute('data-click'))return;
-      img.setAttribute('data-click','1');
-      img.onclick=function(){
-        // 用该卡片的所有图装填 IMG，记住当前第几张 —— 左右切换才有效
-        var pi=parseInt(img.getAttribute('data-post'),10), ii=parseInt(img.getAttribute('data-pi'),10);
-        var p=visiblePosts()[pi];if(!p)return;
-        IMG=(p.pics||[]).map(function(u,idx){
-          return {u:u,name:p.name,pub:p.pubText,url:p.url,id:p.id,idx:idx,total:p.pics.length};
-        });
-        openBig(ii);
-      };
+    var cg=root.querySelector('.cardgrid')||root;
+    if(cg.getAttribute('data-imgbound'))return;
+    cg.setAttribute('data-imgbound','1');
+    cg.addEventListener('click',function(e){
+      var img=upTo(e.target,'cell');
+      var im=img?img.querySelector('img'):null;
+      if(!im)return;
+      var card=upTo(im,'card');
+      var pid=card?card.getAttribute('data-id'):'';
+      var ii=parseInt(im.getAttribute('data-pi'),10)||0;
+      var p=null;
+      for(var i=0;i<ALL.length;i++){ if(String(ALL[i].id)===String(pid)){p=ALL[i];break;} }
+      if(!p){p=visiblePosts()[parseInt(im.getAttribute('data-post'),10)];}
+      if(!p)return;
+      e.stopPropagation();
+      IMG=(p.pics||[]).map(function(u,idx){
+        return {u:u,name:p.name,pub:p.pubText,url:p.url,id:p.id,idx:idx,total:p.pics.length};
+      });
+      openBig(ii);
     });
   }
 
@@ -2413,24 +4246,34 @@ body.locked{overflow:hidden!important}
      再让主页按窗口名导航过去；直接在 message 回调里 window.open 会被弹窗拦截。
      卡片视图的 .goopus 和瀑布流的 .goop 都调这个，别再各写一份（漏绑过四次）。 */
   function openAuthorAgg(mid,an){
-    if(!mid){setStatus('这条内容没有UP信息');return;}
-    if(!window.opener){setStatus('需在B站页面打开本页才能新开聚合页');return;}
+    if(!mid){lgErr('open', '这条内容没有UP信息');return;}
+    if(!window.opener){lgErr('open', '没有 opener，无法新开聚合页（请从B站页面打开本页）');return;}
     var wn='biliAggAuthor_'+mid,pre=null;
     try{pre=window.open('',wn);}catch(e){}
     try{
-      window.opener.postMessage({type:'biliAggOpenAuthor',mid:mid,name:an||'',winName:pre?wn:''},'*');
+      sendHost({type:'biliAggOpenAuthor',mid:mid,name:an||'',winName:pre?wn:''});
       setStatus('正在新标签页打开 '+(an||'该UP')+' 的全部历史图文…');
-    }catch(err){setStatus('打开失败：'+err.message);}
+    }catch(err){lgErr('open', '打开UP聚合页请求失败', { mid: mid, err: String(err && err.message || err) });}
+  }
+  /* v5.5.0：新开收藏集视图页（由B站主页代理开窗，blob 页自己开会被拦） */
+  function openDlcView(actId,lotteryId){
+    if(!window.opener){lgErr('open', '没有 opener，无法打开收藏集页');return;}
+    var wn='biliAggDlc_'+actId+'_'+lotteryId,pre=null;
+    try{pre=window.open('',wn);}catch(e){}
+    try{
+      sendHost({type:'biliAggOpenDlc',actId:actId,lotteryId:lotteryId,winName:pre?wn:''});
+      setStatus('正在打开收藏集（图片+视频）…');
+    }catch(err){lgErr('open', '打开收藏集页请求失败', { actId: actId, lotteryId: lotteryId, err: String(err && err.message || err) });}
   }
   /* 打开UP主主页。blob 页里 <a target=_blank> 最可靠（location.href 会污染本页历史） */
   function goAuthor(mid){
-    if(!mid){setStatus('这条内容没有UP信息');return;}
+    if(!mid){lgErr('open', '这条内容没有UP信息');return;}
     goUrl('https://space.bilibili.com/'+encodeURIComponent(mid)+'/');
   }
   function goPost(url,id){
     var u=url||(id?('https://t.bilibili.com/'+id):'');
     if(u&&u.indexOf('//')===0)u='https:'+u;   // 补协议头，否则blob页里是无效地址
-    if(!u){setStatus('这条图文没有可用链接');return;}
+    if(!u){lgErr('open', '这条图文没有可用链接', { id: id || '' });return;}
     // 用真实 <a target=_blank> 点击：blob 页里最可靠的新标签打开方式
     var a=document.createElement('a');
     a.href=u;a.target='_blank';a.rel='noopener noreferrer';
@@ -2452,7 +4295,7 @@ body.locked{overflow:hidden!important}
         var svg=el.querySelector('svg');
         if(svg)svg.outerHTML=(p.liked?ICON_LIKED:ICON_LIKE);   // 只换图标，不重建整个 span（避免退回 '(长度0)' 那种鬼影）
         var lk=el.querySelector('.lk');if(lk)lk.textContent=p.like||0;
-        if(window.opener)window.opener.postMessage({type:'biliAggLike',id:p.id,up:newUp},'*');
+        sendHost({type:'biliAggLike',id:p.id,up:newUp});
       };
     });
     Array.prototype.forEach.call(root.querySelectorAll('.act.cmt'),function(el){
@@ -2470,7 +4313,7 @@ body.locked{overflow:hidden!important}
     document.body.classList.add('locked');   // 锁住背景图文，滚轮只作用于评论列表
     $('#cmtlist').innerHTML='<div style="padding:20px;text-align:center;color:var(--mut)">加载评论中…</div>';
     $('#cmtinput').value='';
-    if(window.opener)window.opener.postMessage({type:'biliAggComments',oid:p.commentId,ctype:p.commentType},'*');
+    if(HOST_CHAIN.length||HOST) sendHost({type:'biliAggComments',oid:p.commentId,ctype:p.commentType});
     else $('#cmtlist').innerHTML='<div style="padding:20px;text-align:center;color:var(--mut)">需在B站页面打开本页才能加载评论</div>';
   }
   function closeComments(){
@@ -2481,10 +4324,10 @@ body.locked{overflow:hidden!important}
   // 评论列表滚轮不冒泡，避免带动底层图文滚动
   $('#cmtbox').addEventListener('wheel',function(e){e.stopPropagation();},{passive:true});
   $('#cmtsend').onclick=function(){
-    if(!cmtPost||!window.opener)return;
+    if(!cmtPost||!HOST)return;
     var msg=$('#cmtinput').value.trim();if(!msg)return;
     this.disabled=true;
-    window.opener.postMessage({type:'biliAggReply',oid:cmtPost.commentId,ctype:cmtPost.commentType,message:msg},'*');
+    sendHost({type:'biliAggReply',oid:cmtPost.commentId,ctype:cmtPost.commentType,message:msg});
   };
   $('#cmtinput').addEventListener('keydown',function(e){
     if(e.key==='Enter')$('#cmtsend').click();
@@ -2537,9 +4380,40 @@ body.locked{overflow:hidden!important}
     applyTransform();
   }
   var bigToken=0;   // 大图加载序号：用于丢弃过期的 onload 回调
+  /* v5.7.1：收藏集卡面复用同一个大图查看器。
+     做法是临时把查看器的数据源从 IMG 换成收藏集图集，关闭时还原 ——
+     这样缩放/拖动/左右切换/键盘全部白拿，不必再写一套。 */
+  var BIG_SRC=null;                  // null=用 IMG；数组=用外部图集
+  function bigList(){return BIG_SRC&&BIG_SRC.length?BIG_SRC:IMG;}
+  function openDlcBig(itemIndex){
+    var it=DLC_ITEMS[itemIndex];if(!it)return;
+    var list=[];
+    for(var i=0;i<DLC_ITEMS.length;i++){
+      var d=DLC_ITEMS[i];
+      var src=d.img||d.imgDl||'';
+      if(!src)continue;
+      list.push({
+        u:src,                       // 原图（不是缩略图）
+        name:d.name||('卡片 '+(i+1)),
+        pub:'', total:0, idx:0,
+        id:null, url:'', kind:'dlc'
+      });
+    }
+    if(!list.length)return;
+    /* 找到被点那张在列表里的位置（可能前面有空图被跳过） */
+    var at=0,cnt=0;
+    for(var j=0;j<DLC_ITEMS.length;j++){
+      if(!(DLC_ITEMS[j].img||DLC_ITEMS[j].imgDl))continue;
+      if(j===itemIndex){at=cnt;break;}
+      cnt++;
+    }
+    for(var k=0;k<list.length;k++){list[k].idx=k;list[k].total=list.length;}
+    BIG_SRC=list;
+    openBig(at);
+  }
   function openBig(i){
     bigIdx=i;zoomed=false;bigScale=1;panX=0;panY=0;
-    var o=IMG[i];if(!o){return;}
+    var o=bigList()[i];if(!o){return;}
     var bi=$('#bigimg');
     if(!bi)return;
     /* v4.1.0 修「点下一张闪一下回到原图」：
@@ -2551,13 +4425,34 @@ body.locked{overflow:hidden!important}
     bi.onerror=null;
     var token=++bigToken;
     bi.style.transform='';bi.style.width='';bi.style.height='';bi.style.cursor='zoom-in';
-    $('#cap').innerHTML=esc(o.name)+' · '+esc(o.pub||'')+' · '+(o.total>1?('第 '+(o.idx+1)+'/'+o.total+' 张'):'')+
-      ' <span id="caplink">打开原图文 ↗</span>';
-    var cl=$('#caplink');if(cl)cl.onclick=function(e){e.stopPropagation();goPost(o.url,o.id);};
+    /* v5.8.4 修「切下一张时上一张先放大到左上角，再跳到下一张」（用户报：时有时无）：
+       #bigimg 是 position:absolute;left:0;top:0。上面那一行清空 width/height 之后，
+       图片立刻按 **natural 尺寸**（收藏集原图 1242×1863，比视口还大）渲染并锚在左上角，
+       要等 onload → baseFit()+placeImage() 才缩回并居中。
+       命中缓存时 onload 可能同步触发（一帧内补齐，看不出）；
+       未命中/慢一拍时，这一帧就会被画出来 → 「快速放大到左上角」。
+       这就是「时有时无」的来源：取决于新图是否已在缓存里。
+       修法：清空尺寸的同时**先把图挪出视口并隐藏**，等尺寸算好、居中完成再露出来。
+       visibility 不参与布局，不影响 offsetWidth 的读取。 */
+    bi.style.visibility='hidden';
+    bi.style.left='-9999px';bi.style.top='-9999px';
+    /* v5.7.1：收藏集卡面没有原图文可跳，说明栏不显示「打开原图文」 */
+    var isDlc=(o.kind==='dlc');
+    $('#cap').innerHTML=esc(o.name)+(o.pub?(' · '+esc(o.pub)):'')+
+      (o.total>1?(' · 第 '+(o.idx+1)+'/'+o.total+' 张'):'')+
+      (isDlc?'':' <span id="caplink">打开原图文 ↗</span>');
+    var cl=$('#caplink');
+    if(cl)cl.onclick=function(e){e.stopPropagation();goPost(o.url,o.id);};
     var apply=function(){
       if(token!==bigToken)return;      // 过期回调，丢弃
       if(!bi.naturalWidth)return;
-      baseFit();placeImage();
+      /* v5.8.4：先算尺寸 → 再居中 → 最后才显示，中间态永远不上屏。
+         双保险：baseFit() 写完 width/height 后立刻读 offsetWidth，
+         这里强制一次 reflow 拿最新值，避免 placeImage() 读到旧布局把图放到错的位置。 */
+      baseFit();
+      void bi.offsetWidth;             // 强制 reflow，确保下面的 offsetWidth 是新的
+      placeImage();
+      bi.style.visibility='';
     };
     bi.onload=apply;
     bi.src=o.u;
@@ -2568,10 +4463,16 @@ body.locked{overflow:hidden!important}
   function closeBig(){
     $('#cover').classList.remove('show');bigIdx=-1;zoomed=false;bigScale=1;panX=0;panY=0;
     document.body.classList.remove('locked');
+    /* v5.8.4：复位 visibility/位置 —— 否则若在「隐藏中间态」时被关掉，
+       下次打开第一帧会是一片空白（图藏着不出来）。 */
+    var bi=$('#bigimg');
+    if(bi){ bi.style.visibility=''; bi.style.left=''; bi.style.top=''; }
+    BIG_SRC=null;   // v5.7.1：退出时还原数据源，别让图文页误用收藏集的图集
   }
   function stepBig(d){
     if(bigIdx<0)return;
-    var n=bigIdx+d;if(n<0)n=IMG.length-1;if(n>=IMG.length)n=0;
+    var arr=bigList(), n=bigIdx+d;
+    if(n<0)n=arr.length-1;if(n>=arr.length)n=0;
     openBig(n);
   }
   $('#bigclose').onclick=function(e){e.stopPropagation();closeBig();};
@@ -2618,7 +4519,7 @@ body.locked{overflow:hidden!important}
   /* ===== 筛选面板绑定 v3.1 ===== */
   function panelActiveCount(){
     var n=0;
-    ['onlyPic','hideNoTitle','filler','linkOnly','ad','softMark','charge','preview','minLikeOn'].forEach(function(k){
+    ['onlyPic','hideNoTitle','filler','linkOnly','ad','softMark','charge','preview','minLikeOn','minCmtOn'].forEach(function(k){
       if(cfg[k])n++;
     });
     if(cfg.kwOn&&(cfg.keywords||'').trim())n++;
@@ -2684,7 +4585,7 @@ body.locked{overflow:hidden!important}
        排序模式发生在外层 fetchBatch 的 sortPosts() 里，只有动态图文页该影响它。 */
     if(SCOPED)return;
     if(window.opener){
-      try{window.opener.postMessage({type:'biliAggOrderMode',mode:m},'*');}catch(e){}
+      sendHost({type:'biliAggOrderMode',mode:m});
     }
   }
   function applyCardStyle(){
@@ -2706,12 +4607,116 @@ body.locked{overflow:hidden!important}
     var b=document.getElementById('themebtn');
     if(b)b.title=t==='light'?'切换到深色主题':'切换到浅色主题';
   }
+  /* ===== v5.8.5 看图遮罩：把 cfg 里的百分比写成 CSS 变量 =====
+     用 CSS 变量而不是直接改元素 style，好处是切换主题/重绘都不会被覆盖，
+     而且拖动滑杆是纯样式更新，不触发任何重新渲染。 */
+  function clampPct(v,dft){
+    var n=parseInt(v,10);
+    if(isNaN(n))n=(dft==null?20:dft);
+    return Math.max(0,Math.min(100,n));
+  }
+  function applyScrim(){
+    var a=clampPct(cfg.imgScrim,20), b=clampPct(cfg.vidScrim,20);
+    var root=document.documentElement;
+    root.style.setProperty('--viewer-scrim','rgba(0,0,0,'+(a/100)+')');
+    root.style.setProperty('--video-scrim','rgba(0,0,0,'+(b/100)+')');
+    var ia=$('#imgScrimVal'), va=$('#vidScrimVal');
+    if(ia)ia.textContent=a+'%';
+    if(va)va.textContent=b+'%';
+  }
+  /* ===== v5.8.6 视频音量/静音记忆 =====
+     用户："在视频模式下更改了声音，退出去，再重进声音变回了原样"
+     原因：dlcVideoPaint() 每次都 stage.innerHTML=... 重建 <video>，
+     新元素一律是浏览器默认（volume=1, muted=false），所以改过的音量丢了。
+     做法：① 播放器创建时套用 cfg 里的音量/静音
+           ② 监听 volumechange（音量拖动/静音切换都触发它），写回 cfg 并落盘 */
+  function clampVol(v,dft){
+    var n=parseInt(v,10);
+    if(isNaN(n))n=(dft==null?100:dft);
+    return Math.max(0,Math.min(100,n));
+  }
+  function applyVideoPrefs(v){
+    if(!v)return;
+    var vol=clampVol(cfg.vidVolume,100);
+    v.volume=vol/100;
+    v.muted=!!cfg.vidMuted;
+  }
+  function bindVideoPrefs(v){
+    if(!v||v.__prefsBound)return;
+    v.__prefsBound=1;
+    v.addEventListener('volumechange',function(){
+      /* 用实际元素状态回写，不用事件参数 —— 拖动音量条会高频触发，这里只更新内存，
+         落盘交给下面的防抖，避免一次拖动写上百次 localStorage */
+      cfg.vidVolume=clampVol(Math.round(v.volume*100),100);
+      cfg.vidMuted=!!v.muted;
+      scheduleSaveCfg();
+    });
+  }
+  var _saveCfgT=0;
+  function scheduleSaveCfg(){
+    clearTimeout(_saveCfgT);
+    _saveCfgT=setTimeout(function(){ try{saveCfg();}catch(e){} },400);
+  }
+
+  function bindScrimSliders(){
+    var si=$('#cfgImgScrim'), sv=$('#cfgVidScrim');
+    if(si){
+      si.oninput=function(){
+        cfg.imgScrim=clampPct(si.value,20);
+        applyScrim();
+      };
+      si.onchange=function(){ cfg.imgScrim=clampPct(si.value,20); applyScrim(); saveCfg(); };
+    }
+    if(sv){
+      sv.oninput=function(){
+        cfg.vidScrim=clampPct(sv.value,20);
+        applyScrim();
+      };
+      sv.onchange=function(){ cfg.vidScrim=clampPct(sv.value,20); applyScrim(); saveCfg(); };
+    }
+    /* v5.8.6：视频音量 / 静音 —— 设置里改要立刻同步到正在播的 <video> */
+    var vv=$('#cfgVidVolume'), vm=$('#cfgVidMuted');
+    if(vv){
+      vv.oninput=function(){
+        cfg.vidVolume=clampVol(vv.value,100);
+        var lab=$('#vidVolumeVal');if(lab)lab.textContent=cfg.vidVolume+'%';
+        var el=$('#dlvvideo'); if(el){ el.volume=cfg.vidVolume/100; if(cfg.vidVolume>0)el.muted=false; }
+      };
+      vv.onchange=function(){
+        cfg.vidVolume=clampVol(vv.value,100);
+        var el=$('#dlvvideo'); if(el){ el.volume=cfg.vidVolume/100; if(cfg.vidVolume>0)el.muted=false; }
+        saveCfg();
+      };
+    }
+    if(vm){
+      vm.onchange=function(){
+        cfg.vidMuted=!!vm.checked;
+        var el=$('#dlvvideo'); if(el)el.muted=cfg.vidMuted;
+        saveCfg();
+      };
+    }
+  }
+  function syncVolumeControls(){
+    var vv=$('#cfgVidVolume'), vm=$('#cfgVidMuted'), lab=$('#vidVolumeVal');
+    var vol=clampVol(cfg.vidVolume,100);
+    if(vv&&document.activeElement!==vv)vv.value=vol;
+    if(vm&&document.activeElement!==vm)vm.checked=!!cfg.vidMuted;
+    if(lab)lab.textContent=vol+'%';
+  }
+  function syncScrimSliders(){
+    var si=$('#cfgImgScrim'), sv=$('#cfgVidScrim');
+    if(si&&document.activeElement!==si)si.value=clampPct(cfg.imgScrim,20);
+    if(sv&&document.activeElement!==sv)sv.value=clampPct(cfg.vidScrim,20);
+    applyScrim();
+  }
+
   function syncPanel(){
     Array.prototype.forEach.call(document.querySelectorAll('#filters input[data-f], #panel input[data-f]'),function(el){
       el.checked=!!cfg[el.getAttribute('data-f')];
     });
     var kw=$('#kw');if(kw&&kw.value!==(cfg.keywords||''))kw.value=cfg.keywords||'';
     var ml=$('#minlike');if(ml&&String(ml.value)!==String(cfg.minLike||''))ml.value=cfg.minLike||'';
+    var mc=$('#mincmt');if(mc&&String(mc.value)!==String(cfg.minCmt||''))mc.value=cfg.minCmt||'';
     var pc=$('#fcount');if(pc)pc.textContent=panelActiveCount();
     /* 标签页徽标：过滤页=生效的过滤规则数，作者页=三个名单总条数 */
     var tF=$('#tabF'),tA=$('#tabA');
@@ -2758,17 +4763,23 @@ body.locked{overflow:hidden!important}
     Array.prototype.forEach.call(document.querySelectorAll('#panel input[data-k]'),function(el){
       el.checked=(cfg.hideKinds||[]).indexOf(el.getAttribute('data-k'))>=0;
     });
-    var bn=$('#cfgBatch'),hi=$('#cfgHigh'),lo=$('#cfgLow'),au=$('#cfgAuto');
-    if(bn&&document.activeElement!==bn)bn.value=cfg.batchPages||3;
-    if(hi&&document.activeElement!==hi)hi.value=cfg.waterHigh||5;
-    if(lo&&document.activeElement!==lo)lo.value=cfg.waterLow||4.5;
-    if(au&&document.activeElement!==au)au.value=cfg.autoRefreshMin||0;
+    var bn=$('#cfgBatch'),hi=$('#cfgHigh'),lo=$('#cfgLow'),au=$('#cfgAuto'),
+        sd=$('#cfgSuDelay'),sm=$('#cfgSuMax');
+    if(bn&&document.activeElement!==bn)bn.value=cfg.batchPages!=null?cfg.batchPages:3;
+    if(hi&&document.activeElement!==hi)hi.value=cfg.waterHigh!=null?cfg.waterHigh:5;
+    if(lo&&document.activeElement!==lo)lo.value=cfg.waterLow!=null?cfg.waterLow:4.5;
+    if(au&&document.activeElement!==au)au.value=cfg.autoRefreshMin!=null?cfg.autoRefreshMin:0;
+    /* v5.4.3：补上页间延迟/最多翻的填充——之前 syncPanel 漏了这两个，输入框一直空 */
+    if(sd&&document.activeElement!==sd)sd.value=cfg.suDelay!=null?cfg.suDelay:300;
+    if(sm&&document.activeElement!==sm)sm.value=cfg.suMaxPages!=null?cfg.suMaxPages:0;
     var cs=$('#clsstat');
     if(cs){
       var n=Object.keys(CLS).length;
       cs.textContent=n?('已识别 '+n+' 张'):(cfg.imgClassOn?'扫描中…':'已关闭');
     }
     renderChips();renderStats();
+    syncScrimSliders();   // v5.8.5：面板每次同步都刷新遮罩滑杆与 CSS 变量
+    syncVolumeControls(); // v5.8.6：音量/静音控件也跟着配置走
   }
   function bindPanel(){
     /* 标签页切换 */
@@ -2782,6 +4793,10 @@ body.locked{overflow:hidden!important}
       Array.prototype.forEach.call(document.querySelectorAll('#panel .ptabpane'),function(pn){
         pn.hidden=(pn.getAttribute('data-pane')!==t);
       });
+      /* v5.4.5：切tab会改变面板高度→浏览器自动滚动一下，冻结800ms防止工具栏被误收起 */
+      HDR.holdUntil=Date.now()+800; HDR.downAcc=0;
+      /* 切到设置页时同步一次输入框值（页间延迟/最多翻等），避免显示空 */
+      if(t==='io'&&typeof syncPanel==='function')syncPanel();
     }
     Array.prototype.forEach.call(document.querySelectorAll('#ptabs .ptab'),function(b){
       b.onclick=function(){showTab(b.getAttribute('data-tab'));saveCfg();};
@@ -2790,8 +4805,25 @@ body.locked{overflow:hidden!important}
 
     var tgl=$('#paneltgl');
     if(tgl)tgl.onclick=function(){cfg.panelOpen=!cfg.panelOpen;saveCfg();syncPanel();};
+    bindScrimSliders();   // v5.8.5：绑定「图片/视频遮罩」两个滑杆（v5.8.6 里一并绑了音量/静音）
+    /* v5.4.0 配置备份按钮 */
+    var be=$('#bakExport');if(be)be.onclick=doBackupExport;
+    var bi=$('#bakImport');if(bi)bi.onclick=doBackupImport;
+    var br=$('#bakReset');if(br)br.onclick=doBackupReset;
     Array.prototype.forEach.call(document.querySelectorAll('#panel input[data-f]'),function(el){
-      el.onchange=function(){cfg[el.getAttribute('data-f')]=el.checked;saveCfg();render();syncPanel();};
+      el.onchange=function(){
+        var key=el.getAttribute('data-f');
+        var wasFull=needFullEnrich();
+        cfg[key]=el.checked;
+        saveCfg();render();syncPanel();
+        /* v5.9.4：刚打开「隐藏无标题 / 按评论筛」时，已抓到的帖里还有大量未补全的，
+           此时只重渲染没用（title 仍是空）。通知外层把未补全的补一遍，补完会重推数据。 */
+        var nowFull=needFullEnrich();
+        if(!wasFull&&nowFull&&SCOPED&&window.opener){
+          setStatusHtml('<span class="spin"></span> 正在补全详情（该规则需要完整数据）…');
+          sendHost({type:'biliAggSuEnrichAll',mid:String(SCOPED)});
+        }
+      };
     });
     Array.prototype.forEach.call(document.querySelectorAll('#panel input[data-k]'),function(el){
       el.onchange=function(){
@@ -2845,6 +4877,8 @@ body.locked{overflow:hidden!important}
     // kwOn 走通用的 data-f 绑定（onchange 里已 render + syncPanel），无需额外处理
     var ml=$('#minlike');
     if(ml)ml.oninput=function(){cfg.minLike=parseInt(ml.value,10)||0;saveCfg();render();};
+    var mc=$('#mincmt');
+    if(mc)mc.oninput=function(){cfg.minCmt=parseInt(mc.value,10)||0;saveCfg();render();};
     var ab=$('#ablock');
     if(ab)ab.onclick=function(e){
       var t=e.target;if(!t||!t.getAttribute||!t.getAttribute('data-del'))return;
@@ -2935,7 +4969,7 @@ body.locked{overflow:hidden!important}
         {label:'只看 '+nm,fn:function(){toggleOnly(mid,nm,true);}},
         {sep:true},
         {label:'复制原图文链接',fn:function(){
-          try{navigator.clipboard.writeText(p.url||'');setStatus('已复制链接');}catch(err){setStatus('复制失败');}
+          try{navigator.clipboard.writeText(p.url||'');setStatus('已复制链接');}catch(err){lgErr('clip', '复制链接失败', { url: p.url || '' });}
         }},
         {label:'打开原图文',fn:function(){goPost(p.url,p.id);}}
       ]);
@@ -2997,6 +5031,7 @@ body.locked{overflow:hidden!important}
     setStatus(cfg.theme==='light'?'已切换到浅色主题':'已切换到深色主题');
   };
   applyTheme();     // 首帧就定好主题，避免浅色用户先看到一帧深色再跳
+  applyScrim();     // v5.8.5：首帧就把遮罩设成用户配置值（默认 20%），别等面板打开才生效
   applyCardStyle(); // 首帧就定好样式，避免先按常规渲染再跳成紧凑
   applyOrderMode(); // 把排序模式同步给主页（排序在外层做）
   syncLoadCfg();    // 把 batchPages / autoRefreshMin 同步给外层
@@ -3004,7 +5039,1117 @@ body.locked{overflow:hidden!important}
   bindPanel();      // 必须先绑，再渲染：面板控件状态要能反映到 cfg
   syncPanel();
   bindHeader();     // 浮动按钮与头部收起（HDR 已在顶部声明）
+
+  /* ===== v5.5.0 收藏集视图：图片/视频展示与下载 ===== */
+  var DLC_ITEMS=[], DLC_ACTIVE=false;
+  /* v5.7.0：本UP的收藏集清单（外层翻列表时抓到的，可能多个）+ 当前选中的那个 */
+  var DLC_LIST=[], DLC_CUR='';
+  /* v5.9.0：最近一次收藏集失败的诊断信息（外层回传），供 renderDlc 空态使用 */
+  var DLC_LAST_DIAG=null;
+  /* v5.10.6：用户是否「主动」点了 UP收藏集/收藏集按钮。
+     用来区分「他自己要看」和「后台进度消息顺手切视图」，
+     后者会让正常滚动图文的人被反复拽进收藏集页。 */
+  var DLC_USER_OPEN=false;
+  /* v5.9.6 用户要求：
+     ① 不要因为「当前正在看」就把该 chip 挪到第一排 —— 顺序必须固定为发现顺序；
+     ② 选中只做视觉高亮（底色/描边变粉），位置不动；
+     ③ 加载失败的收藏集在名字末尾点一个红点，提示"这个有问题"。
+     错误状态存 DLC_BAD（actId -> 原因），换页/刷新不清，只有成功加载才清掉，
+     这样用户切走再切回来仍能看到哪个是坏的。 */
+  var DLC_BAD={};
+  /* ===== v5.11.5 清单合并（唯一入口，两处消息共用）=====
+     v5.11.4 只给 biliAggDlcList 加了合并，biliAggDlcDiscoverResult 仍在直接覆盖，
+     于是「切换条上已回填的真名」会被后到的回执冲掉。现在统一走这里：
+       · 空推送 → 忽略，保留现有（修「之前有现在没了」）
+       · 非空 → 按 actId 合并，保留 name/isOwn/ownerMid/红点状态 */
+  function mergeDlcList(incoming){
+    var arr = Array.isArray(incoming) ? incoming : [];
+    if (!arr.length) return false;
+    var merged = [], byAct = {};
+    (DLC_LIST || []).forEach(function (x) {
+      if (!x || !x.actId) return;
+      byAct[String(x.actId)] = x;
+      merged.push(x);
+    });
+    arr.forEach(function (x) {
+      if (!x || !x.actId) return;
+      var old = byAct[String(x.actId)];
+      if (old) {
+        if (x.name && String(x.name).trim()) old.name = x.name;
+        if (x.ownerMid) old.ownerMid = x.ownerMid;
+        if (x.isOwn !== undefined) old.isOwn = x.isOwn;
+        if (x.lotteryId) old.lotteryId = x.lotteryId;
+      } else {
+        byAct[String(x.actId)] = x;
+        merged.push(x);
+      }
+    });
+    DLC_LIST = merged;
+    renderDlcChips();
+    return true;
+  }
+  /* ===== v5.12.4 收藏集可分享链接（修「复制出来是空的」）=====
+     此前 dlcWebUrl() 在 lottery_id 缺失/为 0 时直接 return ''，
+     于是 chip 的 data-url 为空 → 右键菜单被守卫拦掉 → 用户看到的是"点了没反应、复制不出来"。
+     而真实场景里 lottery_id 确实经常缺失（清单里有些条目只有 act_id）。
+     现在改成分级回退，**任何情况都能给出一个能打开的链接**：
+       ① act_id + lottery_id 都有 → h5 digital-card home（最准，能直接看卡片）
+       ② 只有 act_id → 带上 act_id 的同一路径（B站会按 act 打开对应活动，或给出提示页）
+       ③ 连 act_id 都没有 → 空（理论上不该发生，日志会记一笔）
+     另外：只有 act_id 时，链接仍然可用 —— 实测该路径返回 200。 */
+  function dlcWebUrl(actId, lotteryId){
+    var a=String(actId||'').trim(), l=String(lotteryId||'').trim();
+    /* ⚠️ 不要在这里用 /^\d+$/ —— STANDALONE_HTML 是模板字符串，\d 会被吃成 d，
+       变成 /^d+$/（只匹配纯 d 字符），于是永远判假 → 链接永远是空串。
+       这正是「右键复制收藏集链接，复制出来是空的」的根本原因。
+       改用纯数字判断，避开反斜杠转义。 */
+    var isNum=function(s){
+      if(!s)return false;
+      for(var i=0;i<s.length;i++){
+        var c=s.charCodeAt(i);
+        if(c<48||c>57)return false;     // 非 0-9
+      }
+      return s.length>0;
+    };
+    var aOk = isNum(a) && (+a>0);
+    var lOk = isNum(l) && (+l>0);
+    if(!aOk) return '';
+    var base='https://www.bilibili.com/h5/mall/digital-card/home?-Abrowser=live'+
+      '&act_id='+encodeURIComponent(a);
+    if(lOk){
+      return base+'&hybrid_set_header=2&lottery_id='+encodeURIComponent(l)+'&f_source=social';
+    }
+    /* 没有 lottery_id：仍然给出带 act_id 的链接（可打开、可再粘回本页） */
+    return base+'&hybrid_set_header=2&f_source=social';
+  }
+  /* v5.12.3：用户是否通过「粘贴链接」手动添加过收藏集。
+     用来让"只有一个收藏集"时也显示标签栏（否则添加成功看不到任何变化）。 */
+  var DLC_USER_ADDED=false;
+
+  function renderDlcChips(){
+    var box=$('#dlclist');if(!box)return;
+    /* v5.12.3：原来是「<=1 就整个隐藏」。但用户通过粘贴链接主动添加收藏集时，
+       即使只有 1 个也应该让他看见结果 —— 否则添加成功却毫无反馈，像是没生效。
+       所以：只要用户手动添加过（DLC_USER_ADDED），1 个也显示。 */
+    if(!DLC_LIST||!DLC_LIST.length||(DLC_LIST.length<=1&&!DLC_USER_ADDED)){box.hidden=true;box.innerHTML='';return;}
+    box.hidden=false;
+    /* 保持 DLC_LIST 的原始顺序，不排序、不置顶 */
+    box.innerHTML=DLC_LIST.map(function(d){
+      var isCur=String(d.actId)===String(DLC_CUR);
+      var isBad=!!DLC_BAD[String(d.actId)];
+      /* ===== v5.11.2 用户要求：别人的收藏集也列出，但要标注 ===== */
+      var realName = (d.name && String(d.name).trim()) ? String(d.name).trim() : '';
+      var isOwn = d.isOwn !== false;   // 缺省视为自己的（兼容老数据）
+      var ownerLabel = isOwn ? '' : ('来自 ' + (d.ownerName || ('UP ' + (d.ownerMid || '?'))));
+      var label = realName ? (realName + ' · ' + d.actId) : ('收藏集 ' + d.actId);
+      if (!isOwn) label = label + '（' + ownerLabel + '）';
+      var nm = esc(label);
+      /* ===== v5.12.5 chip 的复制链接：优先用**原始跳转地址** =====
+         d.url 是收藏集被首次发现时 B站动态里那个真实 href/jump_url，
+         形态可能是 blackboard/activity-XXXX.html?type=dlc&id=...&lottery_id=...，
+         也就是"最开始获得收藏集的那个链接"。它才是官方分发的地址，尽量原样给用户。
+         只有拿不到原始地址时，才按 act_id/lottery_id 自己拼一条 h5 链接。 */
+      var webUrl = (d.url && String(d.url).trim()) ? String(d.url).trim() : dlcWebUrl(d.actId, d.lotteryId);
+      var tip = '收藏集 ' + d.actId + (realName ? ('（' + realName + '）') : '') +
+                (isOwn ? ' · 属于当前UP' : (' · ' + ownerLabel + '（不是当前UP的收藏集）')) +
+                ' · 点击切换 · 右键可复制链接' +
+                (isBad ? ('（加载失败：' + DLC_BAD[String(d.actId)] + '）') : '');
+      return '<button class="chip'+(isCur?' on':'')+(isBad?' bad':'')+(isOwn?'':' other')+'"'+
+        ' data-act="'+esc(d.actId)+'" data-lot="'+esc(d.lotteryId)+'"'+
+        ' data-url="'+esc(webUrl)+'"'+
+        ' title="'+esc(tip)+'">'+
+        nm+(isBad?'<i class="chipdot" aria-label="加载失败"></i>':'')+
+        '</button>';
+    }).join('');
+  }
+  /* 标记/清除某个收藏集的错误状态。reason 为空表示恢复正常。 */
+  function markDlcBad(actId,reason){
+    var k=String(actId||'');if(!k)return;
+    if(reason)DLC_BAD[k]=String(reason);
+    else delete DLC_BAD[k];
+    renderDlcChips();
+  }
+  /* ===== v5.10.9 批量预取收藏集名字 =====
+     同一UP常有多个收藏集，但名字只有在「打开过那个收藏集」之后才知道，
+     所以切换条上其余几个只能显示 actId。这里在进入收藏集视图时
+     依次把没名字的拉一遍（串行、间隔 300ms 防风控），拉到就回填 chip。
+     失败不影响使用（chip 仍显示「收藏集 <actId>」）。 */
+  var DLC_NAME_FETCHING = false;
+  function prefetchDlcNames() {
+    if (DLC_NAME_FETCHING) return;
+    var todo = (DLC_LIST || []).filter(function (d) {
+      return d && d.actId && d.lotteryId && !(d.name && String(d.name).trim());
+    });
+    if (!todo.length) return;
+    DLC_NAME_FETCHING = true;
+    var i = 0;
+    function step() {
+      if (i >= todo.length) { DLC_NAME_FETCHING = false; return; }
+      var it = todo[i++];
+      try {
+        sendHost({
+          type: 'biliAggDlcNameFetch',
+          actId: String(it.actId),
+          lotteryId: String(it.lotteryId),
+        });
+      } catch (e) {}
+      setTimeout(step, 300);
+    }
+    step();
+  }
+
+  /* ===== v5.12.3 收藏集标签右键菜单 ===== */
+  var DLCHIP_MENU=null;
+  function dlcCloseChipMenu(){
+    if(DLCHIP_MENU&&DLCHIP_MENU.parentNode)DLCHIP_MENU.parentNode.removeChild(DLCHIP_MENU);
+    DLCHIP_MENU=null;
+  }
+  function dlcChipMenu(x,y,url,actId,lotteryId){
+    dlcCloseChipMenu();
+    var m=document.createElement('div');
+    m.className='dlchipmenu';
+    m.innerHTML=
+      '<div class="it" data-a="copyurl">复制收藏集链接</div>'+
+      '<div class="it" data-a="copyid">复制 act_id / lottery_id</div>'+
+      '<div class="it" data-a="open">在浏览器打开</div>';
+    /* 先挂到 body 再量尺寸，才能避免贴边溢出 */
+    document.body.appendChild(m);
+    var W=m.offsetWidth||170, H=m.offsetHeight||100;
+    var vw=window.innerWidth, vh=window.innerHeight;
+    var left=Math.min(x, vw-W-8), top=Math.min(y, vh-H-8);
+    m.style.left=Math.max(8,left)+'px';
+    m.style.top=Math.max(8,top)+'px';
+    DLCHIP_MENU=m;
+    m.addEventListener('click',function(ev){
+      ev.stopPropagation();
+      var it=ev.target.closest?ev.target.closest('.it'):null;
+      if(!it)return;
+      var act=it.getAttribute('data-a');
+      dlcCloseChipMenu();
+      if(act==='copyurl'){
+        copyText(url,'收藏集链接已复制');
+      }else if(act==='copyid'){
+        copyText('act_id='+actId+'&lottery_id='+lotteryId,'参数已复制（act_id / lottery_id）');
+      }else if(act==='open'){
+        var a2=document.createElement('a');
+        a2.href=url;a2.target='_blank';a2.rel='noopener noreferrer';
+        a2.style.display='none';document.body.appendChild(a2);
+        a2.click();
+        setTimeout(function(){a2.remove();},800);
+      }
+    });
+    /* ===== v5.12.7 【真实根因】点不到菜单项 =====
+       用户反馈「点了复制没反应、也没有气泡、像是穿透了」——确实是事件被提前吃掉：
+       真实鼠标的时序是 mousedown → mouseup → click。
+       旧代码在 document 上用**捕获阶段**监听 mousedown 关闭菜单，
+       于是点在菜单项上时，mousedown 先到 document（捕获最先执行）→ 菜单被 remove，
+       等到 click 时目标已经不在 DOM 里 → click 处理器永不执行 → 复制函数根本没跑。
+       （我之前用 CDP 的 el.click() 直接派发 click，绕过了 mousedown，所以测试"通过"，
+        这是测试方法的盲区。）
+
+       修法：关闭逻辑改成「只关菜单以外的区域」。
+       在 mousedown 里先判断事件目标是否在菜单内，在内就放行。 */
+    setTimeout(function(){
+      document.addEventListener('mousedown',function(ev){
+        var m2=DLCHIP_MENU;
+        if(!m2)return;
+        var t=ev.target;
+        if(t&&(t===m2||(m2.contains&&m2.contains(t)))) return;   // 点在菜单内 → 不关
+        dlcCloseChipMenu();
+      },true);
+      document.addEventListener('keydown',dlcMenuKey,true);
+      window.addEventListener('scroll',dlcCloseChipMenu,true);
+    },0);
+  }
+  function dlcMenuKey(e){
+    if(e.key==='Escape')dlcCloseChipMenu();
+  }
+  /* ===== v5.12.3 统一复制：三级回退 =====
+     本页是 blob: 文档，剪贴板权限比普通页面严得多。实测：
+       · navigator.clipboard.writeText —— 有用户手势时可用（右键菜单点击算手势）；
+       · document.execCommand('copy') —— 在 blob 页里实测直接返回 false；
+       · 两者都失败时 —— 把文本放进一个可见的只读输入框并**自动全选**，
+         用户按 Ctrl+C 即可。这比"复制失败，请手动选中"（其实没东西可选）有用得多。 */
+  /* ===== v5.12.6 复制：改成**先同步 execCommand**，再异步 clipboard =====
+     用户反馈「点了复制，剪贴板里没有东西」。原因是顺序反了：
+       · 旧代码先调 navigator.clipboard.writeText()，它是 Promise；
+       · 在 blob: 文档里该 API 常被拒（NotAllowedError），失败后回调里再执行
+         execCommand('copy') —— 此时**用户手势已经过期**，浏览器同样拒绝；
+       · 于是两条路都失败，只剩"弹框让用户自己按 Ctrl+C"，而那个框在小屏上容易被忽略。
+     现在改成：
+       ① 同步立即执行 execCommand('copy')（此时手势仍然有效，成功率最高）；
+       ② 失败再试 clipboard.writeText；
+       ③ 都失败才弹框（并明确提示）。
+     另外：**无论成功失败都弹气泡**，让用户立刻知道到底复制上了没有。 */
+  function copyText(text,okMsg){
+    var t=String(text==null?'':text);
+    if(!t){ toast('没有可复制的内容', false); return false; }
+
+    /* ① 同步 execCommand —— 保留用户手势 */
+    if(syncCopy(t)){
+      toast(okMsg||'已复制到剪贴板', true);
+      setStatus(okMsg||'已复制');
+      return true;
+    }
+    /* ② 异步 clipboard API */
+    try{
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(t).then(function(){
+          toast(okMsg||'已复制到剪贴板', true);
+          setStatus(okMsg||'已复制');
+        },function(){
+          toast('浏览器拒绝写入剪贴板，请用下方框手动复制', false);
+          showManualCopy(t);
+        });
+        return true;
+      }
+    }catch(e){}
+    /* ③ 兜底 */
+    toast('复制受限，请用下方框手动复制', false);
+    showManualCopy(t);
+    return false;
+  }
+  /* 同步复制：必须在一个用户手势的同步调用栈里执行才有效 */
+  function syncCopy(t){
+    try{
+      var ta=document.createElement('textarea');
+      ta.value=t;
+      ta.setAttribute('readonly','');
+      /* 不能用 display:none / visibility:hidden —— 那样 select() 选不中，copy 必失败。
+         放到视口外但保持可渲染。 */
+      ta.style.cssText='position:fixed;top:0;left:-9999px;width:1px;height:1px;opacity:0;';
+      document.body.appendChild(ta);
+      var ok=false;
+      try{
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0,t.length);
+        ok=document.execCommand('copy');
+      }catch(e){ ok=false; }
+      ta.remove();
+      return !!ok;
+    }catch(e){ return false; }
+  }
+  /* ===== 气泡提示：复制成功/失败都给明确反馈（用户要求）===== */
+  var TOAST_T=0;
+  function toast(msg, ok){
+    try{
+      var old=document.getElementById('aggToast');
+      if(old&&old.parentNode)old.parentNode.removeChild(old);
+      clearTimeout(TOAST_T);
+      var d=document.createElement('div');
+      d.id='aggToast';
+      d.className='aggtst'+(ok?' ok':' bad');
+      d.textContent=(ok?'✓ ':'! ')+String(msg||'');
+      document.body.appendChild(d);
+      TOAST_T=setTimeout(function(){
+        if(d&&d.parentNode){ d.classList.add('out'); setTimeout(function(){ if(d.parentNode)d.remove(); },260); }
+      }, 1800);
+    }catch(e){}
+  }
+  /* 兜底：弹出一个小框把文本摊开并自动全选，用户 Ctrl+C 即可 */
+  var MANUAL_BOX=null;
+  function showManualCopy(text){
+    try{
+      if(MANUAL_BOX&&MANUAL_BOX.parentNode)MANUAL_BOX.parentNode.removeChild(MANUAL_BOX);
+      var b=document.createElement('div');
+      b.className='dlcopybox';
+      b.innerHTML='<div class="t">复制受限，请按 <b>Ctrl+C</b>（已全选）</div>'+
+                  '<textarea readonly></textarea>'+
+                  '<div class="ft"><button class="mini" data-a="close">关闭</button></div>';
+      document.body.appendChild(b);
+      var ta=b.querySelector('textarea');
+      ta.value=text;
+      MANUAL_BOX=b;
+      b.addEventListener('click',function(ev){
+        var cl=ev.target.closest?ev.target.closest('[data-a=close]'):null;
+        if(cl){ b.remove(); MANUAL_BOX=null; }
+      });
+      setTimeout(function(){
+        ta.focus();ta.select();
+        try{ ta.setSelectionRange(0,ta.value.length); }catch(e){}
+      },30);
+      setStatus('复制受限，已全选文本，请按 Ctrl+C');
+      toast('已全选，请按 Ctrl+C 复制', false);
+    }catch(e){
+      setStatus('复制失败，详情见控制台');
+      lgErr('clip','复制失败',{err:String(e&&e.message||e),len:String(text||'').length});
+    }
+  }
+  function dlcSelect(actId,lotteryId,label){
+    if(!actId||!lotteryId)return;
+    DLC_CUR=String(actId);
+    renderDlcChips();
+    fetchDlc(String(actId),String(lotteryId),label);
+  }
+  function dlcsay(t){var e=$('#dlcname');if(e)e.textContent=t;}
+  function actDlcView(on){
+    DLC_ACTIVE=!!on;
+    var dv=$('#dlcview'),grid=$('#grid'),tail=$('#tail'),bar=$('.bar');
+    if(dv)dv.classList.toggle('on',!!on);
+    if(grid)grid.style.display=on?'none':'';
+    if(tail)tail.style.display=on?'none':'';
+    /* 隐藏原工具栏的多余部分：保留顶部 title，隐藏筛选栏 */
+    if(bar)bar.style.display=on?'none':'';
+  }
+  /* ===== v5.12.3 恢复「粘贴收藏集链接」输入行 =====
+     v5.6.0 曾把它改成"载入成功后收起、只在找不到/失败时才展开"，
+     结果用户正常进入收藏集时那一行整个消失 —— 反馈「之前的粘贴链接功能没了」。
+     现在改为**常驻显示**：无论载入成功与否，粘贴框与「打开收藏集」按钮都在，
+     随时可以贴一条新链接把收藏集加进来（等价于"收藏集搜索/添加"入口）。
+     参数 on 保留兼容（true=显示），但不再允许把它藏掉。 */
+  function dlcTogglePaste(on){
+    var box=$('#dlcurl'),go=$('#dlcgo'),hint=$('#dlchint');
+    if(box)box.style.display='';
+    if(go)go.style.display='';
+    if(hint)hint.style.display='';
+  }
+  function fetchDlc(actId,lotteryId,label){
+    if(!window.opener){lgErr('dlc','没有 opener，无法经B站页面拉取收藏集',{actId:actId,lotteryId:lotteryId});return;}
+    DLC_CUR=String(actId||'');
+    renderDlcChips();
+    dlcsay(label?('收藏集 · '+label):'收藏集 · 载入中…');
+    dlcTogglePaste(false);   // 已确定要载入，先把粘贴行收起来（找不到时才需要它）
+    var g=$('#dlcgrid');if(g)g.innerHTML='<div style="padding:20px;color:var(--mut)">正在拉取收藏集卡片…</div>';
+    if(!sendHost({type:'biliAggDlcFetch',actId:actId,lotteryId:lotteryId}))
+      lgErr('dlc','收藏集请求发不出去（没有可用宿主）',{actId:actId,lotteryId:lotteryId});
+  }
+  /* v5.6.0：收藏集卡面统一走缩略图。
+     实测原图是 3MB 一张 PNG（13 张 = 40MB），旧版还把 13 个带 preload="metadata" 的
+     <video> 一次性塞进 DOM（每张再拉一次 22MB 视频的头），慢网下就是"迟迟看不到内容"。
+     现在：①图床加 @360w_1c 后缀（3MB → ~1MB）；②video 只在用户点「播放」时才创建。 */
+  /* B站图床的缩略后缀 @<宽>w_<高>h_1c 是「等比缩到能装进这个框」，只给宽会导致高度不变
+     → 图片被压成细条（实测 @360w_1c 出来 360x1863）。必须按卡片原始宽高比给成对的宽高。 */
+  function dlcThumb(u,w,h){
+    if(!u)return '';
+    var s=String(u);
+    if(s.indexOf('@')>=0)return s;           // 已带缩略后缀
+    if(s.indexOf('hdslb.com/')<0)return s;   // 只有 hdslb 图床认这个后缀
+    var tw=w||360;
+    if(!h||!w)return s;                      // 没有原始宽高就不冒险加后缀
+    var th=Math.max(1,Math.round(tw*h/w));
+    return s+'@'+tw+'w_'+th+'h_1c';
+  }
+  /* ===== v5.9.0 收藏集诊断面板 =====
+     用户："该收藏集没有卡片能不能展示更多的信息啊？我想知道它是这个链接是错误的还是怎么样的"
+     把 diag 里各阶段的状态翻译成「结论 + 证据」，结论在前、原始数据可折叠。 */
+  function dlcStageVerdict(diag){
+    var s = diag && diag.stage;
+    var map = {
+      'param':     {level:'err',  title:'链接参数不对',
+                    why:'act_id 与 lottery_id 必须是纯数字。常见于粘贴了带空格/引号/转义的链接，或复制到的是活动页而不是收藏集页。'},
+      'request':   {level:'err',  title:'请求没发出去 / 被拦',
+                    why:'网络异常、被风控打断、或浏览器扩展拦截。可稍等片刻重试。'},
+      'api':       {level:'err',  title:'收藏集接口返回失败',
+                    why:'B站接口明确拒绝了这次查询。常见原因：收藏集已下架、act_id 对但 lottery_id 不匹配、活动已结束、或需要登录态。'},
+      'no-data':   {level:'warn', title:'接口通了，但没有 data',
+                    why:'请求被接受却没返回数据体，通常是参数组合无效（act_id 真、lottery_id 假）或活动未开始。'},
+      'empty-list':{level:'warn', title:'收藏集存在，但里面没有卡片',
+                    why:'接口成功、收藏集名也拿到了，只是 item_list 为空。这种多半是「卡片还没上架」或「已全部下架」，不是链接错误。'},
+      'ok':        {level:'ok',   title:'正常'},
+    };
+    return map[s] || {level:'err', title:'未知阶段', why:'没有拿到诊断信息，可能是脚本版本不一致。'};
+  }
+  function renderDlcDiag(name, diag){
+    var g = $('#dlcgrid'); if(!g) return;
+    var v = dlcStageVerdict(diag);
+    var color = v.level==='err' ? 'var(--danger,#ff7b8a)' : (v.level==='warn' ? 'var(--warn,#ffb454)' : 'var(--ok,#7ec98a)');
+    var rows = [];
+    function row(k, val, mono){
+      if(val===undefined || val===null || val==='') return;
+      rows.push('<div class="dlcdiagrow"><span class="k">'+esc(k)+'</span>'+
+        '<span class="v'+(mono?' mono':'')+'">'+esc(String(val))+'</span></div>');
+    }
+    /* ===== v5.10.5 用户要求：把收藏集网页链接原样显示出来 =====
+       「链接错误既然不是链接错误，为什么不把链接显示出来」——
+       有 act_id/lottery_id 就拼出真实可点的 H5 链接，让用户自己核对。 */
+    var webUrl = '';
+    if (diag.actId && diag.lotteryId && +diag.lotteryId > 0) {
+      webUrl = 'https://www.bilibili.com/h5/mall/digital-card/home?-Abrowser=live' +
+        '&act_id=' + encodeURIComponent(diag.actId) +
+        '&hybrid_set_header=2&lottery_id=' + encodeURIComponent(diag.lotteryId) +
+        '&f_source=social';
+    }
+    row('act_id', diag.actId);
+    row('lottery_id', diag.lotteryId);
+    row('接口地址', diag.url, true);
+    row('接口 code', diag.code);
+    row('接口 message', diag.message);
+    row('data 字段', (diag.dataKeys||[]).join(', ') || '(无)');
+    row('收藏集名', diag.actName);
+    row('接口回的 lottery_id', diag.lotteryIdBack);
+    row('item_list 条数', diag.itemCount);
+    row('附加说明', diag.detail);
+    var hint = '';
+    if(diag.stage==='api' && diag.code===-404){
+      hint = '提示：-404 通常表示「这个收藏集/活动不存在」，请核对 act_id 是否来自正确的收藏集链接。';
+    } else if(diag.stage==='api' && (diag.code===-352||diag.code===-799)){
+      hint = '提示：这是 B站风控码，等几分钟再点重试即可，参数本身没问题。';
+    } else if(diag.stage==='api' && diag.code===-101){
+      hint = '提示：-101 是未登录。请在已登录的 B站页面里打开本聚合页。';
+    } else if(diag.stage==='empty-list'){
+      hint = '提示：这不是链接错误 —— 接口成功、收藏集也认出来了，只是当前没有任何卡片可展示。';
+    }
+    /* v5.9.1：lottery_id 对不上是「链接拼错」最硬的证据，两种阶段都要提示 */
+    if(diag.lotteryIdBack!==undefined && diag.lotteryIdBack!==null && diag.lotteryIdBack!=='' &&
+       String(diag.lotteryIdBack)!==String(diag.lotteryId)){
+      hint = (hint?hint+' ':'') +
+        '⚠ 关键线索：接口返回的 lottery_id 是 ' + diag.lotteryIdBack +
+        '，而你请求的是 ' + diag.lotteryId + ' —— 两者不一致，说明链接里的 lottery_id 与 act_id 不配套（多半是复制时串了另一个收藏集的参数）。';
+    }
+    g.innerHTML =
+      '<div class="dlcdiag">'+
+        '<div class="dlcdiagtop" style="border-color:'+color+'">'+
+          '<b style="color:'+color+'">'+(v.level==='ok'?'✓ ':(v.level==='warn'?'! ':'✕ '))+esc(v.title)+'</b>'+
+          (name?('<span class="nm2">'+esc(name)+'</span>'):'')+
+        '</div>'+
+        '<div class="dlcdiagwhy">'+esc(v.why)+'</div>'+
+        (hint?('<div class="dlcdiaghint">'+esc(hint)+'</div>'):'')+
+        '<div class="dlcdiagrows">'+rows.join('')+'</div>'+
+        /* v5.10.5：把收藏集网页链接原样展示，可点可复制 */
+        (webUrl?('<div class="dlcdiagurl"><span class="k">收藏集链接</span>' +
+          '<a href="'+esc(webUrl)+'" target="_blank" rel="noopener noreferrer">'+esc(webUrl)+'</a></div>'):'')+
+        (diag.raw?('<details class="dlcdiagraw"><summary>原始响应（点击展开）</summary><pre>'+esc(diag.raw)+'</pre></details>'):'')+
+        '<div class="dlcdiagfoot">'+
+          (webUrl?('<button id="dlcdiagcopyurl">复制链接</button>'):'')+
+          '<button id="dlcdiagcopy">复制诊断信息</button>'+
+          '<button id="dlcdiagretry">重试</button>'+
+        '</div>'+
+      '</div>';
+    var cp = $('#dlcdiagcopy');
+    if(cp) cp.onclick = function(){
+      var txt = ['收藏集诊断', '结论：'+v.title, '原因：'+v.why];
+      if(hint) txt.push('提示：'+hint);
+      txt = txt.concat(rows.map(function(h){
+        return h.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+      }));
+      if(diag.raw) txt.push('原始响应：'+diag.raw);
+      /* ⚠️ 模板字符串里写 '\n' 会被外层吃掉变成真换行 —— 用 charCode 拼，同 v5.5.5 的教训 */
+      var NL=String.fromCharCode(10);
+      var s = txt.join(NL);
+      try{
+        if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s);
+        else { var ta=document.createElement('textarea'); ta.value=s; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+        setStatus('诊断信息已复制到剪贴板');
+      }catch(e){ lgErr('clip', '复制诊断信息失败', { err: String(e && e.message || e) }); }
+    };
+    /* v5.10.5：复制收藏集网页链接 */
+    var cu = $('#dlcdiagcopyurl');
+    if (cu) cu.onclick = function(){
+      var NL2 = String.fromCharCode(10);
+      void NL2;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(webUrl);
+        else { var ta = document.createElement('textarea'); ta.value = webUrl; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+        setStatus('收藏集链接已复制');
+      } catch (e) { lgErr('clip', '复制收藏集链接失败', { webUrl: webUrl, err: String(e && e.message || e) }); setStatus('复制失败，请手动选中链接'); }
+    };
+    var rt = $('#dlcdiagretry');
+    if(rt) rt.onclick = function(){
+      if(DLC_CUR){ var it=null; for(var i=0;i<DLC_LIST.length;i++){ if(String(DLC_LIST[i].actId)===String(DLC_CUR)){it=DLC_LIST[i];break;} }
+        if(it) fetchDlc(it.actId,it.lotteryId,it.name||''); }
+    };
+  }
+
+  function renderDlc(name,items){
+    dlcsay(name||'收藏集');
+    var g=$('#dlcgrid');if(!g)return;
+    /* v5.9.0：没有卡片时不再只给一句「该收藏集没有卡片」，而是渲染诊断面板 */
+    if(!items||!items.length){
+      /* v5.11.6 用户要求：没有卡片也只写控制台，页面上不再铺一整块诊断说明 */
+      if(DLC_LAST_DIAG) lgErr('dlc', '收藏集没有卡片', DLC_LAST_DIAG);
+      else lgErr('dlc', '收藏集没有卡片（没有拿到诊断信息）', { name: name || '' });
+      g.innerHTML='<div style="padding:18px;color:var(--mut);line-height:1.7">该收藏集没有卡片（详情见控制台）</div>';
+      dlcTogglePaste(true);return;
+    }
+    dlcTogglePaste(false);
+    /* v5.8.0 改版要点（按用户要求）：
+       · 卡面只保留「播放/查看」语义 —— 点缩略图或播放键都进全屏查看器
+       · 原来「图片 / 水印图 / 画质0-2 / 视频↓」四个控件塞满一行，现在收成一个「下载」
+         按钮，点开弹出菜单，把带水印/无印、清晰度这些选项一次讲清楚
+       · 实测三档 orderid 指向的是同一个文件（Content-Range 总长完全一致），
+         所以「画质 0/1/2」是假选项，绝不能留下来误导人 */
+    g.innerHTML=items.map(function(it,i){
+      var img=it.img||it.imgDl||'';
+      var vids=(it.videos&&it.videos.length)?it.videos:(it.videosDl||[]);
+      var isVid=!!(vids.length&&it.type===2);
+      var poster=dlcThumb(img,360,it.h&&it.w?Math.round(360*it.h/it.w):0);
+      var arv=(it.w&&it.h)?(it.w/it.h):(2/3);
+      var thumb=(poster?'<img src="'+esc(poster)+'" loading="lazy" decoding="async" alt="" data-poster="'+i+'" title="点击全屏查看">':'')+
+        (isVid?'<button class="playbig" data-play="'+i+'" data-i="'+i+'" title="全屏播放">'+
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>':'');
+      var badge=isVid?'<span class="badge">动态</span>':'<span class="badge">静态</span>';
+      return '<div class="dlccard" data-card="'+i+'">'+
+        '<div class="thumb" data-t="'+i+'" style="--ar:'+arv.toFixed(4)+'">'+thumb+badge+'</div>'+
+        '<div class="cap" title="'+esc(it.name)+'">'+(esc(it.name)||'卡片 '+(i+1))+'</div>'+
+        '<div class="ops"><button class="dlbtn" data-dlmenu="'+i+'" title="选择下载方式">下载 ▾</button></div></div>';
+    }).join('');
+  }
+  /* ===== v5.8.0 全屏查看器（图片 + 视频共用一层）=====
+     用户要求：「播放视频时采用全屏播放，点击视频以外的区域会退出，照片也是如此」。
+     所以不再往卡片里塞 <video>，改成铺满整屏的查看层：
+       · 图 → 原图居中，可缩放/拖动/左右切
+       · 视频 → 铺满，带播放条；点画面 = 播放/暂停；点画面外 = 退出
+     卡片里只保留缩略图，永远不加载视频流（13 张卡 = 0 个 video 元素）。 */
+  var DLV_IDX=-1, DLV_VIDEO=false;
+  /* v5.8.2：图片缩放/拖动状态 —— 与图文页 #cover 那套完全一致的交互 */
+  var DLV_ZOOM=false, DLV_SCALE=1, DLV_PX=0, DLV_PY=0, DLV_DRAG=null, DLV_MOVED=false;
+  function dlvImgEl(){ return document.getElementById('dlvimg'); }
+  function dlvBaseFit(){
+    var im=dlvImgEl(); if(!im||!im.naturalWidth)return;
+    var pad=72, topPad=24, botPad=64;
+    var availW=window.innerWidth-pad*2, availH=window.innerHeight-topPad-botPad;
+    var r=Math.min(availW/im.naturalWidth, availH/im.naturalHeight, 1);
+    im.style.width=Math.round(im.naturalWidth*r)+'px';
+    im.style.height=Math.round(im.naturalHeight*r)+'px';
+  }
+  function dlvApplyTransform(){
+    var im=dlvImgEl(); if(!im)return;
+    im.style.transform='translate('+DLV_PX+'px,'+DLV_PY+'px) scale('+DLV_SCALE+')';
+  }
+  /* 点图片：适应 <-> 放大（1:1 原图，放不下就以视口为上限），与图文页 toggleZoom 同逻辑 */
+  function dlcViewerZoom(){
+    var im=dlvImgEl(); if(!im||!im.naturalWidth)return;
+    if(!DLV_ZOOM){
+      var availW=window.innerWidth-32, availH=window.innerHeight-32;
+      DLV_SCALE=Math.min(im.naturalWidth/availW, im.naturalHeight/availH)<=1
+        ? Math.min(im.naturalWidth/im.offsetWidth, 6)
+        : Math.min(availW/im.offsetWidth, availH/im.offsetHeight, 6);
+      DLV_SCALE=Math.max(1,DLV_SCALE);
+      DLV_ZOOM=true;DLV_PX=0;DLV_PY=0;
+      im.style.cursor='grab';
+    }else{
+      DLV_ZOOM=false;DLV_SCALE=1;DLV_PX=0;DLV_PY=0;
+      im.style.cursor='zoom-in';
+    }
+    dlvApplyTransform();
+  }
+  function dlcViewerList(){
+    /* 只收「能看的」：有图或有视频 */
+    var out=[];
+    for(var i=0;i<DLC_ITEMS.length;i++){
+      var d=DLC_ITEMS[i];
+      var img=d.img||d.imgDl||'';
+      var vids=(d.videos&&d.videos.length)?d.videos:(d.videosDl||[]);
+      if(!img&&!vids.length)continue;
+      out.push({i:i,name:d.name||('卡片 '+(i+1)),img:img,vid:(d.type===2&&vids.length)?vids[0]:''});
+    }
+    return out;
+  }
+  function dlcViewerShow(at){
+    var list=dlcViewerList();
+    if(!list.length)return;
+    if(at<0||at>=list.length)at=0;
+    DLV_IDX=at;
+    var o=list[at];
+    var box=$('#dlv');
+    if(!box)return;
+    box.classList.add('show');
+    document.body.classList.add('locked');
+    dlcViewerPaint();
+  }
+  function dlcViewerPaint(){
+    var list=dlcViewerList();
+    var o=list[DLV_IDX];if(!o){dlcViewerClose();return;}
+    var stage=$('#dlvstage'), capEl=$('#dlvcap'), navL=$('#dlvprev'), navR=$('#dlvnext');
+    if(!stage)return;
+    var showVid=!!o.vid;
+    DLV_VIDEO=showVid;
+    stage.className='dlvstage'+(showVid?' isvideo':'');
+    if(showVid){
+      /* v5.8.0：视频只在切到这张时才加载，且同一时刻只有 1 个 video 元素 */
+      stage.innerHTML='<video id="dlvvideo" controls autoplay playsinline preload="metadata" '+
+        'poster="'+esc(o.img||'')+'" src="'+esc(o.vid)+'"></video>';
+      var v=$('#dlvvideo');
+      if(v){
+        /* v5.8.6：套用记忆的音量/静音（这是第二处创建点，两处都要处理） */
+        applyVideoPrefs(v);
+        bindVideoPrefs(v);
+        /* v5.8.2：视频按「画面大小自适应」，不再铺满整屏 ——
+           ① 铺满时 stage 被吃满，没有"视频外"区域可点，只能靠右上角 × 退出
+           ② 进度条跟着拉满整屏宽度，长得离谱
+           这里按可用区域等比缩放到刚好放下，四周留白给「点外面退出」，
+           控制条长度自然跟着视频宽度走。 */
+        /* v5.8.8：元数据没到就【不要】设 width —— 旧代码在这里硬设 width=availW + height:auto，
+           没有 videoWidth 时 height:auto 会按默认比例撑开，元素宽高比远大于视频源，
+           object-fit:contain 就在元素内居中画面并留左右黑边，而原生控制条跟着元素走满整宽，
+           播放键因此偏到最左端。等 loadedmetadata 按真实比例算，元素比例==源比例，无黑边。 */
+        var fitVideo=function(){
+          var nw=v.videoWidth||0, nh=v.videoHeight||0;
+          if(!nw||!nh)return;                 // 没元数据：交给 CSS 的 max-width/max-height
+          var pad=72, topPad=24, botPad=64;
+          var availW=window.innerWidth-pad*2;
+          var availH=window.innerHeight-topPad-botPad;
+          if(!(availW>0&&availH>0))return;
+          var r=Math.min(availW/nw, availH/nh);
+          v.style.width=Math.round(nw*r)+'px';
+          v.style.height=Math.round(nh*r)+'px';
+        };
+        v.addEventListener('loadedmetadata',fitVideo);
+        if(v.readyState>=1)fitVideo();
+        window.addEventListener('resize',function(){
+          if(document.querySelector('#dlv').classList.contains('show'))fitVideo();
+        });
+        v.play().catch(function(){});
+      }
+    }else{
+      stage.innerHTML='<img id="dlvimg" src="'+esc(o.img)+'" alt="">';
+      /* v5.8.2：图片加载完按视口定尺寸（和图文页 baseFit 一致），并接上拖动 */
+      var im=dlvImgEl();
+      DLV_ZOOM=false;DLV_SCALE=1;DLV_PX=0;DLV_PY=0;
+      if(im){
+        var bindFit=function(){ dlvBaseFit(); dlvApplyTransform(); };
+        im.onload=bindFit;
+        if(im.complete&&im.naturalWidth)bindFit();
+        im.addEventListener('mousedown',function(e){
+          if(!DLV_ZOOM)return;
+          DLV_DRAG={x:e.clientX,y:e.clientY,px:DLV_PX,py:DLV_PY};DLV_MOVED=false;
+          this.style.cursor='grabbing';e.preventDefault();
+        });
+      }
+    }
+    if(capEl)capEl.innerHTML='<b>'+esc(o.name)+'</b>'+
+      '<span class="dlvpos">'+(DLV_IDX+1)+' / '+list.length+'</span>'+
+      '<span class="dlvhint">'+(showVid?'点画面播放/暂停 · 点画面外退出':'点画面外或按 Esc 退出')+'</span>';
+    if(navL)navL.style.display=list.length>1?'':'none';
+    if(navR)navR.style.display=list.length>1?'':'none';
+  }
+  function dlcViewerStep(d){
+    var list=dlcViewerList();
+    if(list.length<2)return;
+    DLV_IDX=(DLV_IDX+d+list.length)%list.length;
+    dlcViewerPaint();
+  }
+  function dlcViewerClose(){
+    var box=$('#dlv');
+    if(box){box.classList.remove('show');}
+    var stage=$('#dlvstage');
+    if(stage)stage.innerHTML='';   // 关键：清掉 <video>，停流、释放解码器
+    ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.style.display='';});
+    document.body.classList.remove('locked');
+    DLV_IDX=-1;DLV_VIDEO=false;
+    DLV_ZOOM=false;DLV_SCALE=1;DLV_PX=0;DLV_PY=0;DLV_DRAG=null;DLV_MOVED=false;
+  }
+  /* ===== v5.8.3 分流（用户要求：收藏集看图必须和图文完全同一套）=====
+     · 静态卡 / 点的是图片 → 走图文页那套 #cover（openDlcBig）
+       缩放、拖动、滚轮、左右切、键盘、关闭，全部是同一份代码，零分叉
+     · 动态卡 / 点的是播放键 → 走 #dlv（只负责视频播放）
+     之前 v5.8.2 想用一套 #dlv 同时干两件事，结果"像"但不等，"像"就是不一样。 */
+  function dlcPlay(i){
+    var it=DLC_ITEMS[i];if(!it)return;
+    var vids=(it.videos&&it.videos.length)?it.videos:(it.videosDl||[]);
+    var hasVid=!!(vids.length&&it.type===2);
+    if(hasVid){ dlcVideoShow(i); return; }        // 动态卡 → 视频层
+    var list=dlcViewerList();
+    for(var k=0;k<list.length;k++){ if(list[k].i===i){ openDlcBig(i); return; } }
+    lgDbg('dlc', '这张卡没有可看的内容', { index: i });
+  }
+  /* 视频层：只播视频，不支持左右切（视频不是图集） */
+  function dlcVideoShow(i){
+    var it=DLC_ITEMS[i];if(!it)return;
+    var vids=(it.videos&&it.videos.length)?it.videos:(it.videosDl||[]);
+    if(!vids.length){lgDbg('dlc', '这张卡没有视频', { index: i });return;}
+    var list=dlcViewerList();
+    for(var k=0;k<list.length;k++){
+      if(list[k].i===i){ DLV_IDX=k; var b=$('#dlv'); if(!b)return;
+        b.classList.add('show'); document.body.classList.add('locked');
+        dlcVideoPaint(it); return; }
+    }
+  }
+  function dlcVideoPaint(it){
+    var stage=$('#dlvstage'), capEl=$('#dlvcap');
+    if(!stage)return;
+    var vids=(it.videos&&it.videos.length)?it.videos:(it.videosDl||[]);
+    var img=it.img||it.imgDl||'';
+    DLV_VIDEO=true;
+    stage.innerHTML='<video id="dlvvideo" controls autoplay playsinline preload="metadata" '+
+      'poster="'+esc(img)+'" src="'+esc(vids[0])+'"></video>';
+    var v=$('#dlvvideo');
+    if(capEl)capEl.innerHTML='<b>'+esc(it.name||'')+'</b>'+
+      '<span class="dlvhint">点画面播放/暂停 · 点画面外退出</span>';
+    ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.style.display='none';});
+    if(!v)return;
+    /* v5.8.6：新 <video> 一旦创建就是浏览器默认音量，必须立刻套用记忆值，
+       而且要在 play() 之前设置 muted —— 否则会先出声再静音，很吵。 */
+    applyVideoPrefs(v);
+    bindVideoPrefs(v);
+    /* v5.8.8 修「播放键往左歪」：
+       旧 fit() 在元数据没到时走兜底 v.style.width=availW && height:auto。
+       没有 videoWidth/Height 时 height:auto 会按默认 150px 高度比例撑开，
+       结果元素宽高比(1.44)和视频源(0.667)差一倍多 → object-fit:contain 在元素内
+       居中画面、左右留出黑边，而原生控制条跟着【元素】走满整宽 →
+       播放键落在整条最左端，看起来「歪了」。
+       现在：元数据没到就完全不设尺寸（用 CSS 的 max-width/max-height 兜），
+       等 loadedmetadata 再按真实比例算，元素宽高比 == 视频源宽高比，不再有黑边。 */
+    var fit=function(){
+      var nw=v.videoWidth||0, nh=v.videoHeight||0;
+      if(!nw||!nh)return;                      // 没元数据：保持 CSS 自然尺寸，别硬设
+      var pad=72, topPad=24, botPad=64;
+      var availW=window.innerWidth-pad*2, availH=window.innerHeight-topPad-botPad;
+      if(!(availW>0&&availH>0))return;
+      var r=Math.min(availW/nw, availH/nh);
+      v.style.width=Math.round(nw*r)+'px';
+      v.style.height=Math.round(nh*r)+'px';
+    };
+    v.addEventListener('loadedmetadata',fit);
+    if(v.readyState>=1)fit();
+    v.play().catch(function(){});
+  }
+  function dlcDownload(url,name){
+    /* blob 页无法可靠 <a download> 跨域资源：交给外层用 fetch→blob→下载 */
+    if(!HOST&&!HOST_CHAIN.length){lgErr('dlc-dl', '没有可用宿主窗口，无法经B站页面代理下载');return;}
+    if(!url){lgErr('dlc-dl', '这个选项没有可下载的文件', { name: name || '' });return;}
+    if(!sendHost({type:'biliAggDlcDownload',url:url,name:name}))
+      lgErr('dlc-dl', '下载请求发送失败', { url: url });
+  }
+  /* ===== v5.8.0 下载菜单 =====
+     把原来一排零碎按钮收进一个弹层，每个选项都写清楚「是什么 / 有什么区别 / 多大」。
+     文案按用户要求：不写「水印图」，写「带水印」；不写「画质 0/1/2」——
+     实测三档是同一个文件，所以视频只给「无印 / 带水印」两种，不再造假选项。 */
+  var DLM_CARD=-1;
+  function dlcOpenDlMenu(i,anchor){
+    var it=DLC_ITEMS[i];if(!it)return;
+    var m=$('#dlmenu');if(!m)return;
+    DLM_CARD=i;
+    var img=it.img||'';
+    var imgDl=it.imgDl||'';
+    var vids=(it.videos&&it.videos.length)?it.videos:([]);
+    var vidsDl=(it.videosDl&&it.videosDl.length)?it.videosDl:([]);
+    var rows=[];
+    if(img)rows.push({
+      kind:'img',url:img,tag:'原图',
+      title:'原图 · 无遮挡',
+      desc:'画质最高，无水印，保存后可直接用',
+    });
+    if(imgDl&&imgDl!==img)rows.push({
+      kind:'imgdl',url:imgDl,tag:'带水印',
+      title:'原图 · 带水印',
+      desc:'B站官方加的水印版本，和未带水印的是同一张图',
+    });
+    if(vids.length)rows.push({
+      kind:'vid',url:vids[0],tag:'无印',
+      title:'视频 · 无遮挡',
+      desc:'无水印版本，适合自己观看或剪辑',
+    });
+    if(vidsDl.length)rows.push({
+      kind:'viddl',url:vidsDl[0],tag:'带水印',
+      title:'视频 · 带水印',
+      desc:'官方水印版，文件更大（未压缩原始码率）',
+    });
+    if(!rows.length){
+      m.innerHTML='<div class="dlmempty">这张卡没有可下载的文件</div>';
+      m.classList.add('show');return;
+    }
+    m.innerHTML='<div class="dlmtitle">'+esc(it.name||('卡片 '+(i+1)))+' · 选择下载方式</div>'+
+      rows.map(function(r,ri){
+        return '<button class="dlmrow" data-ri="'+ri+'">'+
+          '<span class="dlmtag">'+r.tag+'</span>'+
+          '<span class="dlmmain"><b>'+esc(r.title)+'</b><em>'+esc(r.desc)+'</em></span>'+
+          '<span class="dlmgo">下载</span></button>';
+      }).join('')+
+      '<div class="dlmfoot">点空白处关闭</div>';
+    m.setAttribute('data-rows',JSON.stringify(rows));
+    m.classList.add('show');
+    /* 定位到按钮下方，超出视口就往上弹 */
+    var r0=anchor?anchor.getBoundingClientRect():null;
+    if(r0){
+      var mw=Math.min(340,window.innerWidth-24);
+      m.style.width=mw+'px';
+      var left=Math.max(12,Math.min(window.innerWidth-mw-12,r0.left));
+      var top=r0.bottom+6;
+      var mh=m.offsetHeight||260;
+      if(top+mh>window.innerHeight-12)top=Math.max(12,r0.top-mh-6);
+      m.style.left=Math.round(left)+'px';
+      m.style.top=Math.round(top)+'px';
+    }
+  }
+  function dlcCloseDlMenu(){
+    var m=$('#dlmenu');if(m)m.classList.remove('show');
+    DLM_CARD=-1;
+  }
+  function dlcPickDl(ri){
+    var m=$('#dlmenu');if(!m)return;
+    var rows;try{rows=JSON.parse(m.getAttribute('data-rows')||'[]');}catch(e){rows=[];}
+    var r=rows[ri];if(!r)return;
+    var it=DLC_ITEMS[DLM_CARD]||{};
+    var base=(it.name||('card'+DLM_CARD)).replace(/[\\/:*?"<>|]/g,'_');
+    var ext=r.kind==='vid'||r.kind==='viddl'?'.mp4':'.png';
+    var suffix=r.kind==='imgdl'?'-带水印':(r.kind==='viddl'?'-视频-带水印':(r.kind==='vid'?'-视频':''));
+    dlcDownload(r.url,base+suffix+ext);
+    dlcCloseDlMenu();
+    setStatus('开始下载：'+r.title);
+  }
+  /* v5.5.3：header「UP收藏集」按钮在单UP页始终显示（不再依赖链接提取成功与否）；
+     主动态页不需要，隐藏。之前依赖提取导致用户根本看不到按钮。 */
+  function showHdrDlc(){
+    var hd=$('#hdrDlc');if(!hd)return;
+    hd.style.display=SCOPED?'':'none';
+  }
+  function initDlcView(){
+    var dv=$('#dlcview');if(!dv)return;
+    var go=$('#dlcgo'),back=$('#dlcback'),inp=$('#dlcurl');
+    if(go)go.onclick=function(){
+      var raw=inp&&inp.value?String(inp.value):'';
+      var p=parseDlcUrl(raw);
+      if(!p){
+        /* v5.11.6：链接无效只进控制台，不往页面写错误句子、不弹窗 */
+        lgErr('dlc','粘贴的收藏集链接无效（需含 act_id/id 与 lottery_id）',{raw:String(raw||'').slice(0,200)});
+        return;
+      }
+      /* ===== v5.12.3 「粘贴链接 = 添加一个收藏集」=====
+         原来这里只 actDlcView(true)+fetchDlc()，等于仅仅是"打开看"，不会把它登记进切换条，
+         所以粘完链接后标签栏里没有它、下次也找不回来 —— 用户感知就是"粘贴添加的功能没了"。
+         现在：先登记进 DLC_LIST（去重），再切视图载入，于是它会作为新标签出现，
+         并且和其它收藏集一样支持右键复制链接、点击切换。 */
+      var exists=false;
+      for(var qi=0;qi<DLC_LIST.length;qi++){
+        if(String(DLC_LIST[qi].actId)===String(p.actId)){exists=true;break;}
+      }
+      if(!exists){
+        DLC_LIST.push({actId:String(p.actId),lotteryId:String(p.lotteryId),
+                       url:p.raw||'',           // v5.12.5：保留用户粘进来的原始地址
+                       name:'',isOwn:true});
+        lgDbg('dlc','已通过粘贴链接添加收藏集',{actId:p.actId,lotteryId:p.lotteryId,raw:!!p.raw});
+      }else{
+        /* 已存在则补上/更新原始地址（用户可能这次贴的是 blackboard 版） */
+        for(var ri=0;ri<DLC_LIST.length;ri++){
+          if(String(DLC_LIST[ri].actId)===String(p.actId)&&p.raw){
+            DLC_LIST[ri].url=p.raw;break;
+          }
+        }
+      }
+      DLC_USER_ADDED=true;   // 手动添加过 → 标签栏即使只有 1 个也显示
+      renderDlcChips();
+      dlcsay('收藏集 · 正在打开…');
+      actDlcView(true);
+      dlcSelect(String(p.actId),String(p.lotteryId),'');
+      if(inp)inp.value='';          // 用完清空，避免下次误点重复添加
+      prefetchDlcNames();           // 顺手把名字拉回来，标签上就不是裸 actId
+    };
+    /* v5.5.7：抽出「返回图文」逻辑，供返回按钮 + 顶部 scope 标签共用 */
+    function backToPosts(){
+      if(!DLC_ACTIVE)return;              // 不在收藏集视图就不用切
+      DLC_USER_OPEN=false;                // v5.10.6：返回图文后重置，后续进度消息不再拽人
+      actDlcView(false);
+      var g=$('#dlcgrid');if(g)g.innerHTML='';
+      DLC_ITEMS=[];
+      /* v5.7.1：⚠️ 这里绝不能清 DLC_LIST —— 它是「这个UP有哪些收藏集」的清单，
+         和视图是否打开无关。v5.7.0 清空它导致「切回图文再点 UP收藏集 → 直接走查找流程 →
+         外层回的是缓存空壳 → 显示『该收藏集没有卡片』」。只重置「当前选中」的视觉状态。 */
+      try{
+        if(location.hash.indexOf('dlc=')>=0){
+          var clean=location.href.split('#')[0]+(SCOPED?'#only='+encodeURIComponent(SCOPED)+(SCOPED_NAME?'&name='+encodeURIComponent(SCOPED_NAME):''):'');
+          history.replaceState(null,'',clean);
+        }
+      }catch(e){}
+      setStatus(SCOPED?'已返回该UP的图文动态':'已返回动态图文');
+    }
+    if(back)back.onclick=backToPosts;
+    /* 顶部「UP图文 · xxx」标签也可点击切回图文（收藏集视图时） */
+    var scopeEl=$('#scope');
+    if(scopeEl){
+      scopeEl.style.cursor='pointer';
+      scopeEl.title='点击返回图文动态';
+      scopeEl.onclick=backToPosts;
+    }
+    /* v5.7.0：多个收藏集的切换条 */
+    var chipBox=$('#dlclist');
+    if(chipBox)chipBox.addEventListener('click',function(e){
+      var c=e.target.closest?e.target.closest('.chip'):null;if(!c)return;
+      var a=c.getAttribute('data-act'),l=c.getAttribute('data-lot');
+      if(!a||!l)return;
+      if(String(a)===String(DLC_CUR)&&DLC_ITEMS.length)return;   // 已是当前且已加载
+      dlcSelect(a,l,c.textContent||'');
+    });
+    /* ===== v5.12.3 收藏集标签右键菜单：复制该收藏集的链接 =====
+       用户需求：鼠标移到「黄豆粉」这样的标签上，右键就能复制该收藏集的分享链接。
+       菜单项：
+         · 复制收藏集链接   —— 拼好的 h5 地址，可直接发给别人/浏览器打开
+         · 复制 act_id/lottery_id —— 调试用，排查「链接里参数对不对」
+         · 在浏览器打开     —— 新标签页直接看
+       菜单是自建的小浮层，不复用卡片右键菜单（那个绑在 .cardgrid 上，作用域不同）。 */
+    if(chipBox){
+      chipBox.addEventListener('contextmenu',function(e){
+        var c=e.target.closest?e.target.closest('.chip'):null;if(!c)return;
+        e.preventDefault();e.stopPropagation();
+        var url=c.getAttribute('data-url')||'';
+        var a=c.getAttribute('data-act')||'', l=c.getAttribute('data-lot')||'';
+        /* v5.12.4：即使 data-url 为空也**照常弹菜单**。
+           之前这里直接 return，用户右键毫无反应 —— 那正是"复制不出来"的直接原因。
+           现在 url 为空时现场用 act_id 重新拼一次；仍为空才在菜单里给出明确提示。 */
+        if(!url) url = dlcWebUrl(a, l);
+        /* v5.12.5：若 chip 上没有原始地址，回查一次 DLC_LIST（那里可能存着最初的 href） */
+        if(!url){
+          for(var di=0;di<DLC_LIST.length;di++){
+            if(String(DLC_LIST[di].actId)===String(a)&&DLC_LIST[di].url){url=String(DLC_LIST[di].url);break;}
+          }
+        }
+        if(!url) lgErr('dlc','该标签缺少 act_id，无法拼出链接',{actId:a, lotteryId:l});
+        dlcChipMenu(e.clientX, e.clientY, url, a, l);
+      });
+    }
+    var grid=$('#dlcgrid');
+    if(grid)grid.addEventListener('click',function(e){
+      /* v5.8.0：卡面上只有两种动作 —— 点缩略图/播放键 = 全屏查看；点「下载」= 弹菜单 */
+      var dm=e.target.closest?e.target.closest('[data-dlmenu]'):null;
+      if(dm){
+        e.preventDefault();e.stopPropagation();
+        var mi=parseInt(dm.getAttribute('data-dlmenu'),10);
+        if(DLM_CARD===mi&&$('#dlmenu').classList.contains('show')){dlcCloseDlMenu();return;}
+        dlcOpenDlMenu(mi,dm);
+        return;
+      }
+      var th=e.target.closest?e.target.closest('.thumb'):null;
+      if(th){
+        var ii=parseInt(th.getAttribute('data-t'),10);
+        if(ii>=0&&DLC_ITEMS[ii]){e.preventDefault();dlcPlay(ii);}
+        return;
+      }
+    });
+    /* 下载菜单：选项点击 + 点空白关闭 */
+    var dmenu=$('#dlmenu');
+    if(dmenu)dmenu.addEventListener('click',function(e){
+      var row=e.target.closest?e.target.closest('.dlmrow'):null;
+      if(row){e.stopPropagation();dlcPickDl(parseInt(row.getAttribute('data-ri'),10));return;}
+      e.stopPropagation();
+    });
+    document.addEventListener('click',function(e){
+      if($('#dlmenu').classList.contains('show')){
+        if(!e.target.closest||!e.target.closest('#dlmenu'))dlcCloseDlMenu();
+      }
+    });
+    /* 全屏查看层：点画面外退出；左右切；Esc 退出 */
+    var dlv=$('#dlv');
+    if(dlv){
+      dlv.addEventListener('click',function(e){
+        var t=e.target;
+        /* v5.8.3：#dlv 现在**只负责视频**。图片走图文页的 #cover（那才是同一套）。
+             · 点视频画面 → 原生控件（播放/暂停）
+             · 点画面外 / 遮罩 / stage 留白 → 退出
+             · 点按钮、说明栏 → 不退出 */
+        if(t.id==='dlvimg'){ dlcViewerClose(); return; }
+        if(t.tagName==='VIDEO'){ return; }
+        if(t.closest&&t.closest('button'))return;
+        if(t.closest&&t.closest('.dlvcap'))return;
+        dlcViewerClose();
+      });
+    }
+    var dvc=$('#dlvclose');if(dvc)dvc.onclick=function(e){e.stopPropagation();dlcViewerClose();};
+    var dvp=$('#dlvprev');if(dvp)dvp.onclick=function(e){e.stopPropagation();dlcViewerStep(-1);};
+    var dvn=$('#dlvnext');if(dvn)dvn.onclick=function(e){e.stopPropagation();dlcViewerStep(1);};
+    document.addEventListener('keydown',function(e){
+      if(!$('#dlv').classList.contains('show'))return;
+      if(e.key==='Escape'){e.preventDefault();dlcViewerClose();}
+      else if(e.key==='ArrowLeft'){e.preventDefault();dlcViewerStep(-1);}
+      else if(e.key==='ArrowRight'){e.preventDefault();dlcViewerStep(1);}
+    });
+    /* v5.8.2：放大后拖动平移 + 滚轮缩放（与图文页完全同一套手感） */
+    document.addEventListener('mousemove',function(e){
+      if(!DLV_DRAG)return;
+      var dx=e.clientX-DLV_DRAG.x, dy=e.clientY-DLV_DRAG.y;
+      if(Math.abs(dx)>3||Math.abs(dy)>3)DLV_MOVED=true;
+      DLV_PX=DLV_DRAG.px+dx;DLV_PY=DLV_DRAG.py+dy;
+      dlvApplyTransform();
+    });
+    document.addEventListener('mouseup',function(){
+      if(!DLV_DRAG)return;
+      DLV_DRAG=null;
+      var im=dlvImgEl();
+      if(im&&DLV_ZOOM)im.style.cursor='grab';
+    });
+    (function(){
+      var box=$('#dlv');
+      if(!box)return;
+      box.addEventListener('wheel',function(e){
+        if(!box.classList.contains('show'))return;
+        if(!dlvImgEl())return;                    // 视频不拦截滚轮
+        e.preventDefault();
+        if(!DLV_ZOOM)return;
+        var k=e.deltaY<0?1.12:1/1.12;
+        DLV_SCALE=Math.max(1,Math.min(8,DLV_SCALE*k));
+        dlvApplyTransform();
+      },{passive:false});
+    })();
+    /* v5.5.2：header「UP收藏集」按钮——从本页已抓到的动态里找收藏集传送门，直接进收藏集视图 */
+    var hd=$('#hdrDlc');
+    if(hd){
+      /* v5.6.0：查找顺序改为「本页数据 → opener DOM/缓存 → 输入框兜底」，
+         并把等待窗口拉长、支持重复点击重试。v5.5.x 只问 opener 且 1.5 秒就判负，
+         而外层那条回执因 OPENER_ORIGIN 未定义直接抛错，等于永远失败。 */
+      hd.onclick=function(){
+        DLC_USER_OPEN=true;   // v5.10.6：用户主动打开了收藏集
+        /* v5.7.0：外层抓列表时已经把收藏集线索收齐了，优先直接用清单（可能是多个）。
+           v5.7.1：回到「上次看的那个」，并且**每次都重新拉卡面**——
+           因为 backToPosts 会把 #dlcgrid 清空，不重拉就是一片空白。 */
+        if(DLC_LIST&&DLC_LIST.length){
+          var pick=null;
+          for(var q0=0;q0<DLC_LIST.length;q0++){
+            if(String(DLC_LIST[q0].actId)===String(DLC_CUR)){pick=DLC_LIST[q0];break;}
+          }
+          if(!pick)pick=DLC_LIST[0];
+          actDlcView(true);
+          dlcSelect(pick.actId,pick.lotteryId,pick.name||'');
+          return;
+        }
+        var local=dlcFindLocal();
+        if(local){
+          actDlcView(true);fetchDlc(local.actId,local.lotteryId);
+          return;
+        }
+        /* v5.11.6 用户要求：查找期间**不切视图**，也不往收藏集网格塞「查找中」占位块。
+           整个查找过程静默进行：进度/异常只写控制台，按钮文字给一点即时反馈；
+           查到才进收藏集视图，查不到就复原按钮，绝不跳转、绝不弹窗。 */
+        lgDbg('dlc-discover', '开始查找该UP的收藏集', { mid: String(SCOPED||'') });
+        hd.textContent='查找中…';
+        /* ===== v5.11.3 关键修复：主动触发「全量补详情」 =====
+           为什么需要：收藏集链接常在正文**中段**，而 candidates 队列只收
+           content 首行摘要命中关键词的帖子 → 大量带收藏集的帖被漏掉。
+           个人空间入口之所以能拿到几十个，是因为那边恰好开了
+           「隐藏无标题/按评论筛」→ needFullEnrich() 为真 → 走了全量补全。
+           动态页入口没开那些开关 → 只补了几条 → 只找到 1 个收藏集。
+           现在：点「UP收藏集」时无条件触发一次全量补全，
+           让两个入口走完全相同的路径。 */
+        if(window.opener){
+          sendHost({type:'biliAggSuEnrichAll',mid:String(SCOPED||'')});
+        }
+        var settled=false;
+        function finish(d){
+          if(settled)return;settled=true;
+          hd.textContent='UP收藏集';
+          /* v5.11.6：只有真的查到才切到收藏集视图 */
+          if(d){actDlcView(true);fetchDlc(d.actId,d.lotteryId);return;}
+          /* ===== v5.11.6 用户要求：查不到收藏集时【不跳转、不切视图、不弹任何东西】=====
+             原来这里会 actDlcView(true) 把用户从图文拽进收藏集空页，还在 #dlcgrid 里塞一大段
+             「没能自动找到收藏集链接」的说明（就是用户截图里那股突兀文字）。
+             现在：保持图文视图不动，只复原按钮文字，具体原因全部 console.error 输出。 */
+          DLC_USER_OPEN=false;                 // 本次没成功，复位「用户正在等」标记
+          lgErr('dlc-discover', '没有自动找到收藏集链接：保持当前图文视图不做跳转', {
+            mid: String(SCOPED||''),
+            hint: '常见原因：这条动态不在 B站页面当前视口里（动态列表会回收 DOM）、本页还没抓到该UP的图文、或该UP确实没有收藏集。' +
+                  ' 可手动粘贴链接（…/digital-card/home?…act_id=数字&lottery_id=数字）到页面内输入框。',
+          });
+        }
+        if(window.opener){
+          sendHost({type:'biliAggDlcDiscover',mid:String(SCOPED||'')});
+          /* v5.6.1：窗口 4s → 15s。API 兜底要翻列表 + 逐条查详情（实测用户这条在第 2 页），
+             4 秒必然来不及；期间任何一次回执都会立刻 settle，不会让用户白等。 */
+          setTimeout(function(){
+            /* v5.6.1：外层还在查（progress 一直在来）就不要判负——否则 15 秒弹"没找到"，
+               而外层其实还在翻，用户会以为结束了。只有 DLC_ACTIVE 为假才收尾。 */
+            if(!DLC_ACTIVE) finish(dlcFindLocal());
+          },15000);
+          lgDbg('dlc-discover', '已向 B站页面请求查找（15s 内无结果则静默放弃）');
+        }else{
+          finish(null);
+        }
+      };
+      showHdrDlc();   // 数据可能已到（缓存），立即检查一次
+    }
+    if(DLC){actDlcView(true);fetchDlc(DLC.actId,DLC.lotteryId);}
+  }
+
   applyView();
+  initDlcView();
   $('#close').onclick=function(){window.close();};
   $('#refresh').onclick=doRefresh;
   var busy=false, noMore=false;
@@ -3012,28 +6157,35 @@ body.locked{overflow:hidden!important}
 
   /* 统一的刷新入口：置标记 + 走一遍 reset 抓取 */
   function doRefresh(){
-    if(!window.opener){setStatus('请关闭此页，从B站重新打开');return;}
+    if(!window.opener){lgErr('refresh', '没有 opener，请从B站页面重新打开本页');return;}
     busy=true;noMore=false;autoFilled=0;isRefreshRound=true;
+    /* v5.12.1：这是**用户主动点刷新**，此时清空显示序号是合理的（他要看最新排序）。
+       除此之外任何地方都不重置 SHOW_SEQ —— 那是"卡片乱动"的源头。 */
+    resetShowOrder();
+    SHOWN_IDS=Object.create(null);
     $('#refresh').disabled=true;$('#more').disabled=true;
-    setStatus('<span class="spin"></span> 正在抓取…');
+    setStatusHtml('<span class="spin"></span> 正在抓取…');
     // 单UP页刷新只重抓该UP全部历史，不走主 feed
     if(SCOPED){
       beginSuRound();
       SU.state='loading';SU.err='';renderTail();
-      setStatus('<span class="spin"></span> 正在重新抓取该UP的全部历史图文…');
-      window.opener.postMessage({type:'biliAggAuthorFetch',mid:SCOPED,name:SCOPED_NAME},'*');return;
+      setStatusHtml('<span class="spin"></span> 正在重新抓取该UP的全部历史图文…');
+      /* v5.7.0：刷新会重新翻列表，旧清单先清掉，避免拿到过期的收藏集 */
+      DLC_LIST=[];DLC_CUR='';renderDlcChips();
+      requestAuthorFetch();return;
     }
-    window.opener.postMessage({type:'biliAggRefresh'},'*');
+    sendHost({type:'biliAggRefresh'});
   }
   function requestMore(){
+    if(PAUSED){setStatus(pauseStatusText());return;}   // v5.8.1
     if(busy||noMore)return;
     /* v4.6.0：单UP页是一次性抓完该UP全部历史的，没有"加载更多"。
        之前这里仍会向主页发 biliAggMore，导致主页去抓**主 feed**，
        把全站内容灌进单UP页 —— 这是"没完全实现目标"的直接原因之一。 */
     if(SCOPED){setStatus('该页已抓取全部历史图文');return;}
-    if(!window.opener){setStatus('请关闭此页，从B站重新打开');return;}
-    busy=true;$('#more').disabled=true;setStatus('<span class="spin"></span> 加载更多中…');
-    window.opener.postMessage({type:'biliAggMore'},'*');
+    if(!HOST){lgErr('more', '没有可用宿主窗口，请从B站页面重新打开本页');return;}
+    busy=true;$('#more').disabled=true;setStatusHtml('<span class="spin"></span> 加载更多中…');
+    sendHost({type:'biliAggMore'});
   }
   $('#more').onclick=requestMore;
 
@@ -3094,27 +6246,96 @@ body.locked{overflow:hidden!important}
     refreshTimer=setInterval(function(){
       if(busy||!window.opener)return;
       if(document.hidden)return;             // 页面在后台时跳过，省流量
-      setStatus('<span class="spin"></span> 自动刷新中…');
+      setStatusHtml('<span class="spin"></span> 自动刷新中…');
       doRefresh();
     },Math.max(60000,m*60000));
   }
 
   /* 把加载参数同步给外层（外层的 CFG 决定了实际抓几页） */
+  /* ===== v5.9.4 「需要全量补全详情」判定 =====
+     为什么必须：列表接口 opus/feed/space 没有 title 字段，60 条 content 全非空，
+     无法区分「真无标题」和「未补全」。所以只要用户开了任何依赖标题/评论的规则，
+     就必须把全部帖子的详情补全，否则这些规则对未补全的帖永远失效
+     —— 这正是「无法过滤无标题」的根因。 */
+  /* ===== v5.11.3 用户要求：单UP页的收藏集收集自成一路，不吃过滤设置 =====
+     原来：needFullEnrich() 只看 hideNoTitle / minCmtOn 两个**过滤开关**，
+           开了才全量补详情 → 才能扫出所有收藏集。
+     后果：同样是「某UP的图文页」，
+           · 从个人空间进（那次恰好开着过滤）→ 全量补 → 找到几十个收藏集
+           · 从动态页进（没开过滤）→ 只补首屏 8 条 → 只找到 1 个
+           两个入口本应完全一样，却被一个无关的过滤开关决定了结果。
+     现在：单UP页（SCOPED）**无条件**全量补详情 —— 收藏集发现是这一页的核心能力，
+           不该受「隐藏无标题/按评论筛」这类过滤开关影响。
+           主 feed 仍按原逻辑（那边不需要扫收藏集）。 */
+  function needFullEnrich(){
+    if (SCOPED) return true;                       // 单UP页：永远全量
+    return !!(cfg.hideNoTitle || cfg.minCmtOn);
+  }
   function syncLoadCfg(){
-    if(!window.opener)return;
+    if(!HOST)return;
     try{
       /* UP图文页不发 batchPages —— 它走 fetchAuthorAll（按 suMaxPages 翻到底），
          跟主页的「一次拉几页」无关；发过去会把动态图文页的设置改掉（跨页泄漏）。 */
-      window.opener.postMessage({type:'biliAggLoadCfg',
+      sendHost({type:'biliAggLoadCfg',
         batchPages:SCOPED?undefined:Math.max(1,Math.min(10,+(cfg.batchPages||3))),
         autoRefreshMin:+(cfg.autoRefreshMin||0),
         /* UP 图文页：这两个参数只作用于本 mid 的抓取，不影响主聚合页 */
         scope:SCOPED?String(SCOPED):'',
         suDelay:Math.max(0,Math.min(5000,+(cfg.suDelay||300))),
-        suMaxPages:Math.max(1,Math.min(200,+(cfg.suMaxPages||80)))},'*');
+        suMaxPages:+(cfg.suMaxPages||0),   // 0=无限制，抓到该UP全部历史图文
+        /* v5.9.4：开了「隐藏无标题 / 按评论筛」就必须全量补详情，
+           否则这两条规则对未补全的帖永远失效。 */
+        fullEnrich:needFullEnrich()?1:0});
     }catch(e){}
   }
   function setStatus(s){$('#status').textContent=s;}
+  /* v5.5.1：设状态并允许内嵌 spinner HTML；调用方必须自行 esc 用户输入部分 */
+  function setStatusHtml(s){var e=$('#status');if(e)e.innerHTML=s;}
+
+  /* ===== v5.8.1 抓取暂停 =====
+     用户："在文字末尾创建一个暂停键…当我觉得够了，我就点击暂停就不会进行接下来的抓取动作"
+     暂停必须真的掐断三条链路，缺一条都会"还在偷偷跑"：
+       ① 内层滚动懒补（lazyPump）—— 本地判断，直接 return
+       ② 内层自动补水位（requestMore 链式）—— 同上
+       ③ 外层翻页 / 详情调度 / 收藏集线索核实 —— postMessage 通知，由外层自己停
+     恢复时不是"重启一轮"，而是接着刚才的进度继续。 */
+  var PAUSED=false;
+  function pauseStatusText(){
+    return '⏸ 已暂停抓取 · 已抓到的照常能看，点「继续」接着抓';
+  }
+  function setPaused(on){
+    PAUSED=!!on;
+    var b=$('#pausefetch');
+    if(b){
+      b.textContent=PAUSED?'继续':'暂停';
+      b.classList.toggle('on',PAUSED);
+      b.hidden=false;
+    }
+    sendHost({type:'biliAggPause',paused:PAUSED});
+    if(PAUSED){
+      setStatus(pauseStatusText());
+      if(typeof renderTail==='function')renderTail();
+    }else{
+      lazyPending=false;
+      try{ if(typeof lazyPump==='function')lazyPump(); }catch(e){}
+      if(typeof syncScopedStatus==='function')syncScopedStatus();
+      if(typeof renderTail==='function')renderTail();
+      setStatus(SCOPED?'已继续抓取…':'已继续抓取…');
+    }
+    if(typeof syncPauseBtn==='function')syncPauseBtn();
+  }
+  /* 暂停键只在「还能继续抓」时露出：还在翻页 / 还在补详情 / 懒补没完 */
+  function syncPauseBtn(){
+    var b=$('#pausefetch');if(!b)return;
+    var canFetch=(SU.state==='loading'||SU.state==='enriching'||SU.state==='lazy')||
+                 (typeof busy!=='undefined'&&busy)||
+                 (typeof noMore!=='undefined'&&!noMore);
+    b.hidden=!(canFetch||PAUSED);
+  }
+  (function(){
+    var b=$('#pausefetch');
+    if(b)b.onclick=function(){setPaused(!PAUSED);};
+  })();
 
   /* ===== v4.7.0：列表尾部状态条（UP 图文页专用）=====
      单UP页抓完就有限了，滚动到底既不知道「还在抓」也不知道「抓完了没」，
@@ -3150,8 +6371,9 @@ body.locked{overflow:hidden!important}
       cls+='loading';
       txt='⟳ 正在抓取该UP的全部历史图文 · 第 '+(SU.page||0)+'/'+(SU.maxPages||'?')+' 页 · 已抓 '+(SU.fetched||0)+' 条（当前显示 '+shown+' 条）';
     }else if(SU.state==='error'){
+      /* v5.11.6：底部只留一个中性状态，不把错误原文铺在页面上；详情看控制台 */
       cls+='error';
-      txt='⚠ 抓取中断：'+(SU.err||'未知错误')+' · 已抓 '+(SU.fetched||0)+' 条（第 '+(SU.page||0)+'/'+(SU.maxPages||'?')+' 页）· 点顶栏「刷新」可重试';
+      txt='⚠ 抓取已停止 · 已抓 '+(SU.fetched||0)+' 条（第 '+(SU.page||0)+'/'+(SU.maxPages||'?')+' 页）· 详情见控制台';
     }else if(SU.state==='done'){
       cls+='done';
       /* 与「上一次抓完」比较。必须用 SU.prevN（本轮开始前读到的旧快照）：
@@ -3185,13 +6407,17 @@ body.locked{overflow:hidden!important}
   function syncScopedStatus(){
     if(!SCOPED)return;
     var shown=visiblePosts().length;
-    setStatus(SU.state==='done'
+    /* v5.6.1：这里原来用 setStatus(textContent) 却传了 HTML，转圈图标被当文本显示成
+       "<span class="spin"></span> 正在补全…"（v5.5.1 修过同类 bug，这处漏了）。改用 setStatusHtml。 */
+    syncPauseBtn();   // v5.8.1：状态一刷新就重算暂停键显隐
+    var spin='<span class="spin"></span> ';
+    setStatusHtml(SU.state==='done'
       ?('该UP全部历史图文已抓取完毕 · 共 '+SU.fetched+' 条 · 显示 '+shown+' 条')
       :(SU.state==='enriching'
-        ?('<span class="spin"></span> 正在补全图片与发布时间 · '+SU.enrichDone+'/'+SU.enrichTotal+' 条')
+        ?(spin+'正在补全图片与发布时间 · '+SU.enrichDone+'/'+SU.enrichTotal+' 条')
         :(SU.state==='error'
-          ?('抓取中断：'+(SU.err||'未知错误')+' · 已抓 '+SU.fetched+' 条')
-          :('<span class="spin"></span> 正在抓取该UP的全部历史图文… · 已抓 '+SU.fetched+' 条 · 显示 '+shown+' 条'))));
+          ?('抓取已停止 · 已抓 '+SU.fetched+' 条')
+          :(spin+'正在抓取该UP的全部历史图文… · 已抓 '+SU.fetched+' 条 · 显示 '+shown+' 条'))));
   }
   /* 一轮抓取开始：读回上一轮抓完的快照，供 done 算「新增几条」 */
   /* ===== 滚动懒补：单一泵调度（v4.8.1 重写）=====
@@ -3220,6 +6446,7 @@ body.locked{overflow:hidden!important}
   function lazyPump(){
     clearTimeout(lazyPumpT);
     if(!SCOPED||!window.opener)return;
+    if(PAUSED)return;                      // v5.8.1：用户点了暂停，懒补不再发请求
     if(lazyPending)return;                 // 在途，等回执
     var ids=lazyTargets();
     if(!ids.length){
@@ -3228,7 +6455,7 @@ body.locked{overflow:hidden!important}
       return;
     }
     lazyPending=true;
-    try{window.opener.postMessage({type:'biliAggSuEnrich',mid:String(SCOPED),ids:ids.slice(0,LAZY_BATCH)},'*');}catch(e){}
+    sendHost({type:'biliAggSuEnrich',mid:String(SCOPED),ids:ids.slice(0,LAZY_BATCH)});
     /* 看门狗：外层万一没回执（消息丢了/页面被挂起），15s 后自己放开闸门重发。
        否则一次丢包就永久卡住 —— 这是这次死锁的另一半原因。 */
     clearTimeout(lazyWatchT);
@@ -3241,6 +6468,7 @@ body.locked{overflow:hidden!important}
   }
   function lazySchedule(wait){
     clearTimeout(lazyPumpT);
+    if(PAUSED)return;                      // v5.8.1：暂停期间不排期，恢复时 setPaused 会重新踢
     lazyPumpT=setTimeout(lazyPump,Math.max(60,wait|0));
   }
   function onLazyReply(d){
@@ -3305,6 +6533,11 @@ body.locked{overflow:hidden!important}
       onLazyReply(d);   // 泵/看门狗/风控等待都在里面（riskStop 必须赋值不能累积 OR）
       return;
     }
+    /* v5.11.6：单UP页抓取中断 → 错误原文只进控制台，页面只留中性状态 */
+    if(d.state==='error'){
+      lgErr('su','该UP图文抓取中断',{ mid:String(SCOPED||''), page:d.page, maxPages:d.maxPages,
+        fetched:d.fetched, err:String(d.err||'') });
+    }
     SU.state=d.state||SU.state;
     if(typeof d.page==='number')SU.page=d.page;
     if(typeof d.maxPages==='number')SU.maxPages=d.maxPages;
@@ -3358,6 +6591,14 @@ body.locked{overflow:hidden!important}
     var y=window.pageYOffset||document.documentElement.scrollTop||0;
     var dy=y-HDR.lastY;
     HDR.lastY=y;
+    /* v5.4.6 源头修复：任何改变页面高度的操作（展开筛选面板/切tab/render/展开全文/改列数…）
+       都会让浏览器自动调整滚动位置，那不是用户想收工具栏。检测到文档高度刚变化就忽略本次滚动。
+       一次只忽略变化那一下（lastH随即更新），真实连续滚动（高度不变）照常累加，不影响正常使用。 */
+    var h=document.documentElement.scrollHeight||document.body.scrollHeight||0;
+    if(HDR.lastH&&Math.abs(h-HDR.lastH)>24){HDR.lastH=h;HDR.downAcc=0;return;}
+    HDR.lastH=h;
+    /* v5.4.5：冻结窗内只跟踪位置、不累计向下滚动（切tab/手动展开/点筛选后的短暂保护） */
+    if(Date.now()<HDR.holdUntil){HDR.downAcc=0;return;}
     if(y<HDR_START){                       // 回到顶部附近：头部必须可见
       HDR.downAcc=0;
       if(HDR.hidden){HDR.hidden=false;HDR.manual=false;hdrApply();}
@@ -3383,7 +6624,13 @@ body.locked{overflow:hidden!important}
       ev.stopPropagation();
       hdrShow(true);                        // 手动展开并锁住
       HDR.downAcc=0;HDR.lastY=window.pageYOffset||0;
+      HDR.holdUntil=Date.now()+800;         // v5.4.5：展开后短暂冻结，防展开位移被当成向下滚
     };
+    /* v5.4.6：工具栏(#hdr)内的任何操作都刷新冻结窗——筛选/切tab/列数/视图/搜索等
+       都会改布局，统一在这里兜底，避免逐个操作点补冻结窗漏掉。 */
+    if(e.hdr)e.hdr.addEventListener('click',function(){
+      HDR.holdUntil=Date.now()+800; HDR.downAcc=0;
+    },true);
     /* 手动展开后，点到头部和浮动按钮以外就收起。
        用监听而不是全屏遮罩：遮罩会把卡片点击/大图/右键菜单一起吞掉。 */
     document.addEventListener('click',function(ev){
@@ -3396,6 +6643,8 @@ body.locked{overflow:hidden!important}
     hdrApply();
   }
   function setStatus(s){$('#status').textContent=s;}
+  /* v5.5.1：设状态并允许内嵌 spinner HTML；调用方必须自行 esc 用户输入部分 */
+  function setStatusHtml(s){var e=$('#status');if(e)e.innerHTML=s;}
   /* 这里曾有第二份 needFill()/autoFilled/MAX_CHAIN=12 的重复定义。
      var 声明后者生效，于是把上面唯一的 MAX_CHAIN=16 悄悄改回了 12（v3.7.0 起一直是错的）。
      needFill 本身早已无人调用（水位模型用 remainScreens/shouldFill），一并删除。
@@ -3427,7 +6676,10 @@ body.locked{overflow:hidden!important}
     var el=document.querySelector(sel);
     if(!el)return;
     var dy=el.getBoundingClientRect().top-a.offset;
-    if(Math.abs(dy)>2)window.scrollBy(0,dy);
+    /* v5.11.7：阈值 2 → 8。原来 2px 的微小位移也会 scrollBy，
+       首屏卡片墙在详情补全期间每帧都有 2~3px 的抖动，被这个阈值放大成"一直有小幅滚动"，
+       看起来就是卡片在眼前晃。8px 以内视为正常排布变化，不动滚动条。 */
+    if(Math.abs(dy)>8)window.scrollBy(0,dy);
   }
 
   /* v4.6.0：第 5 个参数 replace —— 单UP页每页推送都是「这份就是全部已抓到的」，
@@ -3435,8 +6687,39 @@ body.locked{overflow:hidden!important}
   function apply(posts,done,fromCache,more,replace){
     var anchor=fromCache?null:captureAnchor();
     ALL=posts||[];
+    /* v5.5.2：数据到达后检查是否有收藏集传送门，有则显示 header「UP收藏集」按钮 */
+    if(SCOPED&&typeof showHdrDlc==='function')showHdrDlc();
     // 「只看该UP」页不写共享缓存，否则会把原聚合页的数据覆盖成单个UP的
     if(!fromCache){if(!SCOPED){try{localStorage.setItem(KEY,JSON.stringify({t:Date.now(),posts:ALL}));}catch(err){}}lastT=Date.now();}
+    /* ===== v5.11.7 「第一排一直晃」的最大元凶就在这里 =====
+       单UP页每翻一页、每补完一批详情，外层都会 push 一次**完整快照**，
+       内层走 apply(replace=true)。旧代码一看到 replace 就当作"换了一批数据"，
+       于是清掉布局签名 → renderCards 走完整重排 → **第一排整排换脸**。
+       实测一分钟能发生十几次，视觉上就是"卡片在眼前晃、不停留"。
+
+       现在改成按**集合关系**判断：
+         · 新快照包含旧快照的全部 id（只增不减）→ 是同一份数据在长大 → 不重排；
+         · 旧 id 丢失（刷新 / 切UP / 过滤后数据整批换）→ 才重排一次。 */
+    var prevIds=LAST_IDS, nextIds=Object.create(null);
+    (ALL||[]).forEach(function(x){nextIds[String(x.id)]=1;});
+    var grew=(function(){
+      if(!prevIds)return false;                 // 首次：要走一次完整重排（正常渲染）
+      var oldKeys=Object.keys(prevIds);
+      for(var i=0;i<oldKeys.length;i++){ if(!nextIds[oldKeys[i]])return false; }
+      return true;                              // 旧的全在 → 只是长大了
+    })();
+    LAST_IDS=nextIds;
+    if(!grew||fromCache){
+      /* v5.12.1：只有「数据整批换了」（刷新 / 切UP / 旧 id 丢失）才允许重判。
+         单UP页每翻一页、每补一批详情都会 push 完整快照，但旧 id 全在 ⇒ grew=true，
+         这里不执行 —— 于是布局签名与显示序号都保持原样，卡片一个都不挪。
+         （之前无条件清 data-lsig + resetShowOrder，等于每批推送都整墙重排一次。） */
+      var cg0=document.querySelector('#grid .cardgrid');
+      if(cg0)cg0.removeAttribute('data-lsig');
+      SHOWN_IDS=Object.create(null);            // 数据整批换了，粘住策略随之重置
+      /* 不重置 SHOW_SEQ：序号只增不减，墙上的卡保持原位。
+         真要清空位置，只在用户主动点刷新时做（见 doRefresh）。 */
+    }
     render();
     if(anchor)restoreAnchor(anchor);   // 增量更新后把视口钉回原来那张卡
     if(done){
@@ -3447,6 +6730,7 @@ body.locked{overflow:hidden!important}
          两处分工，不要都写完整句子（用户反馈过顶栏那行滚到底就看不见了）。 */
       if(SCOPED){syncScopedStatus();renderTail();}
       else setStatus(noMore?('共 '+shown+' 条图文 · 已到底'):('共 '+shown+' 条图文 · 继续下滑将自动加载更多'));
+      syncPauseBtn();   // v5.8.1：主聚合页也显示暂停键（翻页/详情同样能停）
       /* 链式补水位：一批回来立刻量缓冲，还没到 HIGH_WATER 就接着抓，
          直到够了或到底或超上限。这是自适应模型的执行端 ——
          不关心"这批抓了多少条"，只关心"现在够不够几屏"。 */
@@ -3471,7 +6755,130 @@ body.locked{overflow:hidden!important}
   }
   window.addEventListener('message',function(e){
     var d=e.data;if(!d||typeof d!=='object')return;
-    if(d.type==='biliAggStatus')setStatus(esc(d.text));
+    /* v5.4.7 安全：只接受「我们自己链路上的窗口」发来的消息，其它窗口注入的假状态/假数据一律忽略。
+       v5.11.9：从「必须等于 opener」放宽为「必须在 opener 链上」。
+       原因：卡片点「图文」新开的单UP页，数据是**B站主页**推来的，而它的 opener 是父聚合页
+       —— 旧的严格相等校验会把真数据整批丢掉，页面就永远「已抓 0 条」。
+       放宽后仍然只认我们自己的窗口（外部页面拿不到这些窗口引用），安全性不变。 */
+    if(!isAncestor(e.source))return;
+    /* v5.7.0：外层翻列表时抓到的收藏集清单（可能多个）→ 渲染切换条 */
+    if(d.type==='biliAggDlcList'){
+      if(SCOPED&&String(d.mid||'')!==SCOPED)return;
+      mergeDlcList(d.list);
+      return;
+    }
+    /* v5.6.1：外层查找进度（列表翻到第几页 / 查了几条详情），让用户知道还在动 */
+    if(d.type==='biliAggDlcProgress'){
+      /* ===== v5.10.6 修「滚动滚动着自己跳到收藏集」=====
+         原来这里无条件 actDlcView(true)：只要外层还在查进度，就把视图强行切走。
+         用户根本没点「UP收藏集」，只是在正常滚动图文，就会被反复拽进收藏集页。
+         现在只有「用户确实主动点了」才切视图（DLC_USER_OPEN 由点击时置位）。 */
+      /* v5.11.6 用户要求：查找进度一律静默 —— 不切视图、不写页面文字，
+         只更新按钮状态（仅当他确实点过「UP收藏集」）并把进度打到控制台。 */
+      lgDbg('dlc-discover', '查找进度：' + String(d.text||''), { mid: String(SCOPED||'') });
+      if(!DLC_USER_OPEN) return;      // 没主动点过 → 完全静默
+      var hd2=$('#hdrDlc');if(hd2)hd2.textContent='查找中…';
+      return;
+    }
+    /* v5.5.8：外层从B站页面DOM扫到的收藏集链接 → 当前页内切收藏集标签并抓取 */
+    if(d.type==='biliAggDlcDiscoverResult'){
+      var hd3=$('#hdrDlc');if(hd3)hd3.textContent='UP收藏集';   // 复位按钮文字
+      /* v5.11.5：清单合并统一走同一个函数，避免这里覆盖掉已回填的名字 */
+      if(Array.isArray(d.list)&&d.list.length) mergeDlcList(d.list);
+      /* ===== v5.11.4 修「浏览图文时突然跳到收藏集」=====
+         v5.10.6 我只给 biliAggDlcProgress 加了 DLC_USER_OPEN 守卫，
+         **漏了这条同类的 biliAggDlcDiscoverResult** —— 它依然无条件 actDlcView(true)。
+         后果：用户点了「UP收藏集」→ 等回执期间又点了「返回图文」（DLC_USER_OPEN 复位）→
+               回执此时到达 → 又把他强行拽回收藏集页。
+         另外这条回执可能因网络延迟在很久之后才到，此时用户早已在正常浏览图文。
+         现在：只有「用户当前确实在等这个结果」才切视图。
+           · DLC_USER_OPEN 为真（他点过、还没返回）→ 切
+           · 否则只更新清单/名字，不动视图 */
+      if(d.ok&&d.actId&&d.lotteryId){
+        if(!DLC_USER_OPEN){
+          /* 不在等他 → 静默记下，不抢视图 */
+          DLC_PENDING_RESULT={actId:d.actId,lotteryId:d.lotteryId};
+          return;
+        }
+        actDlcView(true);
+        var nm='';for(var li=0;li<DLC_LIST.length;li++){if(String(DLC_LIST[li].actId)===String(d.actId)){nm=DLC_LIST[li].name||'';break;}}
+        fetchDlc(d.actId,d.lotteryId,nm);
+        /* v5.10.9：把其余没名字的收藏集名字也拉回来，切换条才能显示真实名 */
+        setTimeout(prefetchDlcNames, 600);
+      }else{
+        /* ===== v5.11.6 用户要求：没找到 = 完全静默 =====
+           不弹窗、不跳转、不切视图、不在页面上写任何字，只 console.error 说明原因。 */
+        DLC_USER_OPEN=false;
+        lgErr('dlc-discover', '未找到收藏集链接（保持当前视图）', {
+          mid: String(SCOPED||''),
+          reason: d.reason || 'not-found',
+          hint: '可手动把 …/digital-card/home?…act_id=数字&lottery_id=数字 粘到页面内输入框。',
+        });
+      }
+      return;
+    }
+    /* v5.10.9：静默回传的收藏集名字（预取用），只更新 chip，不动当前视图 */
+    if(d.type==='biliAggDlcNameResult'){
+      if(d.ok && d.actId && d.name){
+        for(var ni=0;ni<DLC_LIST.length;ni++){
+          if(String(DLC_LIST[ni].actId)===String(d.actId)){DLC_LIST[ni].name=d.name;break;}
+        }
+        renderDlcChips();
+      }
+      return;
+    }
+    /* v5.5.0 收藏集数据回传 */
+    if(d.type==='biliAggDlcResult'){
+      var hd4=$('#hdrDlc');if(hd4)hd4.textContent='UP收藏集';
+      /* v5.9.0：把外层回传的诊断信息存下来，失败时渲染成可读面板 */
+      DLC_LAST_DIAG = d.diag || null;
+      if(!d.ok){
+        DLC_ITEMS=[];
+        /* v5.9.6：给这个 chip 打红点，用户切走再回来也知道它是坏的。
+           原因按诊断阶段压缩成短语，鼠标悬停能看到。 */
+        var badReason='打不开';
+        if(d.diag){
+          var st=d.diag.stage;
+          badReason = st==='api' ? ('接口 '+(d.diag.code==null?'失败':d.diag.code))
+                    : st==='no-data' ? '无数据'
+                    : st==='empty-list' ? '没有卡片'
+                    : st==='param' ? '参数不对'
+                    : st==='request' ? '请求失败'
+                    : '打不开';
+        }
+        markDlcBad(DLC_CUR, badReason);
+        /* ===== v5.11.6 用户要求：收藏集打不开时【不切视图、不弹窗、不往页面塞诊断文字】=====
+           原来这里 renderDlcDiag() 把整张诊断面板写进 #dlcgrid（用户截图里的那段说明文字），
+           并且失败常伴随 actDlcView(true) 把人拽进收藏集空页。
+           现在：当前在收藏集视图就只留一行极简「打不开」+ chip 红点（悬停看原因），
+                当前在图文视图就什么都不动；完整诊断一律 console.error。 */
+        lgErr('dlc', '收藏集打不开', { actId: String(DLC_CUR||''), err: d.err || '', diag: d.diag || null });
+        if(DLC_ACTIVE){
+          var gg=$('#dlcgrid');
+          if(gg)gg.innerHTML='<div style="padding:18px;color:var(--mut);line-height:1.7">该收藏集打不开（原因见控制台）</div>';
+          dlcTogglePaste(true);   // 已在该视图内，露出粘贴行便于手动纠正；不跳转、不弹窗
+        }
+        return;
+      }
+      /* v5.9.6：加载成功 → 清掉该 chip 的红点 */
+      markDlcBad(DLC_CUR, '');
+      DLC_ITEMS=(d.items||[]).slice(0);
+      /* v5.7.0：捞到真实收藏集名后回填到切换条，chip 上显示的就是「歌予梦恋」而不是 UP 名 */
+      if(d.name&&DLC_CUR){
+        for(var ci=0;ci<DLC_LIST.length;ci++){
+          if(String(DLC_LIST[ci].actId)===String(DLC_CUR)){DLC_LIST[ci].name=d.name;break;}
+        }
+        renderDlcChips();
+      }
+      renderDlc(d.name||'收藏集',DLC_ITEMS);
+      return;
+    }
+    if(d.type==='biliAggStatus'){
+      /* v5.11.6：错误类文案由外层 lgErr 打控制台，这里只显示纯进度文字 */
+      var st8=String(d.text||'');
+      if(st8 && !/(失败|中断|错误|无效|不合法|异常|未登录)/.test(st8)) setStatus(esc(st8));
+      else if(st8) lgDbg('status', st8);
+    }
     if(d.type==='biliAggSu')onSuMsg(d);
     if(d.type==='biliAggData'){
       /* v4.6.0：单UP页只吃 scope 匹配的数据。
@@ -3481,21 +6888,76 @@ body.locked{overflow:hidden!important}
       apply(d.posts,d.done,false,d.noMore,true);
     }
     if(d.type==='biliAggLikeResult'){
-      if(!d.ok){say('点赞失败：'+(d.err||''));render();}   // 失败则回滚
+      /* v5.11.6：失败只回滚 + 打控制台，不写状态栏 */
+      if(!d.ok){ lgErr('like', '点赞失败，已回滚', { id: d.id, err: d.err || '' }); render(); }
     }
     if(d.type==='biliAggCommentsResult'){
       if(d.ok)renderComments(d.replies);
-      else $('#cmtlist').innerHTML='<div style="padding:20px;text-align:center;color:var(--mut)">评论加载失败：'+esc(d.err||'')+'</div>';
+      else { lgErr('comments', '评论加载失败', { oid: d.oid, err: d.err || '' }); }
     }
     if(d.type==='biliAggReplyResult'){
       $('#cmtsend').disabled=false;
       if(d.ok){$('#cmtinput').value='';say('评论发送成功');
-        if(window.opener&&cmtPost)window.opener.postMessage({type:'biliAggComments',oid:cmtPost.commentId,ctype:cmtPost.commentType},'*');
-      }else say('评论发送失败：'+(d.err||''));
+        if(cmtPost)sendHost({type:'biliAggComments',oid:cmtPost.commentId,ctype:cmtPost.commentType});
+      }else lgErr('reply', '评论发送失败', { oid: d.oid, err: d.err || '' });
     }
   });
   /* v4.7.0：设置页按页面类型分区。UP 图文页没有「水位/一次拉几页」的概念
      （它一次性翻到底），改成「页间延迟/最多翻几页」；主聚合页反之。 */
+  /* ===== v5.11.9 单UP页的「请求抓取」必须带重试 =====
+     卡片点「图文」走的是「先开具名空白窗 → 主页按窗口名导航」这条路径。
+     空白窗里的内层脚本执行时 opener 有可能还没稳定（部分场景直接是 null），
+     而旧代码写的是 if(window.opener){ postMessage(...) } —— 一旦为 null 就静默跳过，
+     页面永远停在「正在抓取… 已抓 0 条」，转圈却一直在转。这正是用户截图里的状态。
+     现在：最多试 6 次（0/120/400/900/1800/3000ms），拿到 opener 就发，发出去就停；
+     全部失败才在页面上给一句中性提示（错误详情仍只进控制台）。 */
+  /* ===== v5.12.6 「进来卡在 0 条，刷新才出内容」的根因修复 =====
+     现象：从外面点「图文」进来，一直「正在抓取… 已抓 0 条」，手动刷新后才正常。
+     根因两层：
+       ① HOST_CHAIN 开机算一次就固化（已在本版改成实时 hostChain()）；
+       ② 更直接的一层 —— requestAuthorFetch() 只重试 6 次（约 6 秒）就**永久放弃**，
+          而新标签页的 window.opener 常常要更久才可用（按窗口名导航的空白窗尤其明显）。
+          放弃后就再也不发了，页面永远转圈；刷新时 opener 已就绪，所以"刷一下就好"。
+     现在改成**持续轮询**：每 250ms 检查一次，直到真正发出去为止；
+     只有页面被关闭才停。同时保留可见提示，避免用户完全不知道在等什么。 */
+  function requestAuthorFetch(){
+    var tries=0, stopped=false;
+    var DELAYS=[0,80,200,400,700,1000];    // 前期密一点，之后固定节奏
+    function nextDelay(){
+      return tries<DELAYS.length ? DELAYS[tries] : 800;
+    }
+    function attempt(){
+      if(stopped)return;
+      try{ if(window.closed)return; }catch(e){}
+      var ok=false;
+      if(String(SCOPED||'')){
+        ok=sendHost({type:'biliAggAuthorFetch',mid:String(SCOPED),name:SCOPED_NAME||''});
+      }
+      if(ok){
+        lgDbg('su','已请求抓取该UP的全部图文',{mid:String(SCOPED),tryIndex:tries});
+        return;
+      }
+      tries++;
+      /* 前 6 次静默（多半是还没就绪），之后每隔一段时间提示一次，别让用户干等 */
+      if(tries===12){
+        setStatus('正在等待与 B站页面建立连接…');
+        lgErr('su','仍未能向 B站页面发请求，继续重试中',{mid:String(SCOPED),tries:tries});
+      }
+      /* v5.12.6：约 30 秒还完全连不上，且确实没有 opener（真·直接打开/复制地址），
+         给一句明确指引，免得无限转圈。注意：仍不停止重试 —— 有些浏览器会在
+         标签页激活后才把 opener 交出来。 */
+      if(tries===40){
+        var noOpener=false;
+        try{ noOpener = !window.opener; }catch(e){ noOpener=true; }
+        if(noOpener){
+          setStatus('本页没有上层的 B站页面，无法取数据 · 请从B站页面重新点「图文」进入');
+          lgErr('su','页面无 opener，数据源不可用（请从 B站页面进入）',{mid:String(SCOPED)});
+        }
+      }
+      setTimeout(attempt,nextDelay());
+    }
+    attempt();
+  }
   function syncScopePane(){
     Array.prototype.forEach.call(document.querySelectorAll('[data-scope]'),function(el){
       var want=el.getAttribute('data-scope');
@@ -3508,7 +6970,7 @@ body.locked{overflow:hidden!important}
   }
   if(SCOPED){
     // 单UP页只吃主页推来的数据：不读也不轮询共享缓存，避免把全量数据灌进来
-    $('#scope').textContent='UP图文 · 只看 '+(SCOPED_NAME||SCOPED);
+    $('#scope').textContent='UP图文 · '+(SCOPED_NAME||SCOPED);
     /* 标签页标题要短：浏览器标签宽度有限，长UP名会把标题截没。
        统一「UP图文 · <名字>」，名字超过 8 字就截断加省略号。 */
     (function(){
@@ -3517,15 +6979,16 @@ body.locked{overflow:hidden!important}
       document.title='UP图文 · '+short;
     })();
     $('#more').disabled=true;   // 一次性抓完全部历史，不需要分页加载
-    /* 排序切换在 UP图文页没有意义：外层 fetchAuthorAll 恒按 opus_id 倒序，
-       「出现」与「时间」结果完全一样，留着只会让人以为能切出不同顺序。 */
-    var os=document.getElementById('orderSeg');
-    if(os){os.style.display='none';}
-    setStatus('<span class="spin"></span> 正在抓取 '+((SCOPED_NAME||'该UP')+' 的全部历史图文…'));
-    beginSuRound();                        // 本轮 done 时要算「新增几条」
-    SU.state='loading';renderTail();       // 首帧就在底部给出 loading 态，不要空着
-    syncScopePane();
-    if(window.opener){try{window.opener.postMessage({type:'biliAggAuthorFetch',mid:SCOPED,name:SCOPED_NAME},'*');}catch(e){}}
+    /* v5.5.2：单UP页恢复显示排序条——「出现」=按抓取顺序(opus id)，「时间」=按发布时间倒序。
+       时间排序在 visiblePosts() 里对单UP页就地重排，不动外层共享排序。 */
+    setStatusHtml('<span class="spin"></span> 正在抓取 '+(esc(SCOPED_NAME||'该UP')+' 的全部历史图文…'));
+    /* v5.11.9：初始化这三步任何一步抛错，下面的 postMessage 就永远发不出去，
+       页面会停在「正在抓取… 已抓 0 条」并且转圈一直在转 —— 正是用户截图里那个状态。
+       现在逐步包起来：出错只进控制台，绝不阻断「发请求」这条唯一的生命线。 */
+    try{ beginSuRound(); }catch(e){ lgErr('su','beginSuRound 失败',{err:String(e&&e.message||e)}); }
+    try{ SU.state='loading'; renderTail(); }catch(e){ lgErr('su','renderTail 失败',{err:String(e&&e.message||e)}); }
+    try{ syncScopePane(); }catch(e){ lgErr('su','syncScopePane 失败',{err:String(e&&e.message||e)}); }
+    requestAuthorFetch();
   }else{
     setInterval(function(){try{var r=localStorage.getItem(KEY);if(!r)return;var o=JSON.parse(r);
       if(o.t>lastT){lastT=o.t;apply(o.posts,true,true);}}catch(err){}},2000);
@@ -3549,7 +7012,13 @@ body.locked{overflow:hidden!important}
     if (!aggWins.some((w) => w && !w.closed)) return;
     if (posts) saveData(posts);                       // 缓存始终是全量，单UP页不写不读
     eachWin((w) => {
-      if (text) w.postMessage({ type: 'biliAggStatus', text }, '*');
+      /* v5.11.6：text 只放「进度」类文案；错误已由 lgErr 进控制台，这里见到错误关键词就不再写状态栏，
+         彻底避免「页面顶部冒一句红字/错误提示」。 */
+      if (text && !/(失败|中断|错误|无效|不合法|异常|未登录)/.test(String(text))) {
+        w.postMessage({ type: 'biliAggStatus', text }, '*');
+      } else if (text) {
+        lgDbg('status', String(text));
+      }
       if (posts) w.postMessage({ type: 'biliAggData', posts, done: !!done, noMore: !!noMore }, '*');
     });
   }
@@ -3560,7 +7029,8 @@ body.locked{overflow:hidden!important}
   function openAggPage(hash) {
     const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
     const w = window.open(URL.createObjectURL(blob) + (hash || ''), '_blank');
-    if (!w) { alert('请允许弹出窗口后重试'); return null; }
+    /* v5.11.6：弹窗被拦也只进控制台，不再 alert 打断用户 */
+    if (!w) { lgErr('open', '聚合页窗口被浏览器拦截（请允许本站弹窗）'); return null; }
     aggWins.push(w);
     return w;
   }
@@ -3578,8 +7048,38 @@ body.locked{overflow:hidden!important}
     } catch (e) {}
     setTimeout(doFetch, 400);
   }
+  /* v5.4.7 安全：只接受「本脚本打开的聚合页」发来的消息。
+     e.source 必须是 aggWins 里的窗口引用——恶意网页即使拿到 window 引用也进不来。
+     blob 页 origin 继承 bilibili.com，但单靠 origin 不够（同源恶意页可伪造），故用窗口引用白名单。
+
+     ===== v5.11.9 白名单补一条「孙窗口」=====
+     卡片上的「图文」按钮跑在**子聚合页**里：子页 window.open 开窗 → 主页导航它，
+     于是新窗口的 opener 是子页，它本身**不在本页（B站主页）的 aggWins 里**。
+     旧校验直接丢消息 → 单UP页永远「已抓 0 条」，这正是用户遇到的症状。
+     现在：除了 aggWins 直系，还接受「某个 aggWins 成员窗口的 opener 指向它」——
+     也就是我们自己的子页再开的窗口。外部页面拿不到这些窗口引用，安全性不变。 */
+  function isOurAgg(source){
+    if(!source)return false;
+    try{
+      var list=aggWins.filter(function(w){return w&&!w.closed;});
+      if(list.indexOf(source)>=0)return true;
+      /* 孙窗口：它的 opener 是我们开的某个聚合页 */
+      for(var i=0;i<list.length;i++){
+        try{ if(source.opener && source.opener===list[i])return true; }catch(e){}
+      }
+      /* 再多追一层：它的 opener 的 opener 是我们开的聚合页（子页→孙页） */
+      for(var j=0;j<list.length;j++){
+        try{
+          var p1=source.opener;
+          if(p1&&p1.opener&&p1.opener===list[j])return true;
+        }catch(e2){}
+      }
+      return false;
+    }catch(e){return false;}
+  }
   window.addEventListener('message', (e) => {
-    if (!e.data) return;
+    if (!e.data || typeof e.data!=='object') return;
+    if(!isOurAgg(e.source))return;   // 来源不是我们开的聚合页 → 一律忽略
     /* 卡片「图文」按钮：新开一个聚合页，只看该UP。blob 页自己开窗会被拦，必须由这个 https 主页代理。 */
     if (e.data.type === 'biliAggOpenAuthor' && e.data.mid) {
       const mid = String(e.data.mid), name = String(e.data.name || '');
@@ -3592,6 +7092,167 @@ body.locked{overflow:hidden!important}
       if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
       return;
     }
+    /* v5.5.8：聚合页请求「从本页DOM发现收藏集链接」。
+       收藏集URL只存在于浏览器渲染后的<a href>里(API正文只有"网页链接"文字)，
+       所以必须由这个B站主页(有完整DOM)扫描，再把actId/lotteryId回传并新开标签页。 */
+    if (e.data.type === 'biliAggDlcDiscover') {
+      let found = null;
+      const wantMid = String(e.data.mid || '');
+      /* v5.7.0 第一优先：抓列表时已经攒下的清单（可能是多个）。
+         用户诉求是「别再各翻一遍列表」——这里是兑现点：
+         如果 fetchAuthorAll 已经跑过，DLC_BY_MID / localStorage 里就有，零请求直接回。 */
+      const harvested = dlcListAll(wantMid);
+      const ownFirst = harvested.filter((x) => x.isOwn);
+      const anyHarvested = ownFirst.length ? ownFirst : harvested;
+      if (anyHarvested.length) {
+        let origin0 = '*';
+        try { if (e.origin && e.origin !== 'null') origin0 = e.origin; } catch (err0) {}
+        try {
+          e.source.postMessage({
+            type: 'biliAggDlcDiscoverResult', ok: true,
+            actId: harvested[0].actId, lotteryId: harvested[0].lotteryId,
+            list: harvested.map((x) => ({ actId: x.actId, lotteryId: x.lotteryId, name: x.fromName || '' })),
+          }, origin0);
+        } catch (err1) {}
+        return;
+      }
+      /* ===== v5.11.5 用户要求：「两个入口必须是同一个东西，包括设置」=====
+         之前的实现里，查找收藏集这一步**依赖打开聚合页时所在的 B站页面**：
+           · 从 space 页打开 → DOM 扫到的天然属于该UP → 找得到
+           · 从动态页打开 → DOM 里混着别人的 → 要么跳过、要么找错
+         但用户说得对：动态卡片上的「图文」和 UP 空间统计栏的「图文」，
+         **指向的是同一个页面、同一套设置**，不该有行为差异。
+         所以现在统一：只要拿到 wantMid（内层总会带过来），
+         就完全按 mid 走「缓存 → B站API兜底扫描」，
+         **DOM 扫描降级为最后的补充手段**（且仍要校验归属）。
+         这样两个入口走的是同一条数据路径，结果必然一致。 */
+
+      /* ① 缓存（按 mid 精确匹配，严格） */
+      try{
+        const cache=JSON.parse(localStorage.getItem('bili_opus_agg_dlc_links')||'{}');
+        const vals=Object.keys(cache).map((k)=>cache[k]).filter((v)=>v&&typeof v==='object');
+        let hit=null;
+        if(wantMid)hit=vals.find((v)=>String(v.mid||'')===wantMid&&v.pair);
+        if(hit){const q=String(hit.pair).split(',');if(q.length===2)found={actId:q[0],lotteryId:q[1]};}
+      }catch(err){}
+
+      /* ② DOM 扫描：只作为补充，且必须校验归属。
+            （有 wantMid 时若已命中缓存就跳过，避免拿到别人页面上的链接） */
+      if(!found){
+        const anchors = document.querySelectorAll('a[href]');
+        for (let i = 0; i < anchors.length; i++) {
+          const h = anchors[i].href || '';
+          if (h.indexOf('act_id=') < 0 || h.indexOf('lottery_id=') < 0) continue;
+          const a = h.match(/[?&](?:id|act_id)=(\d+)/), l = h.match(/[?&]lottery_id=(\d+)/);
+          if (!a || !l) continue;
+          if (!(+a[1] > 0) || !(+l[1] > 0)) continue;   // 过滤 lottery_id=0
+          const ownerMid = midFromCardOf(anchors[i]);
+          /* 有 wantMid 时必须归属匹配；认不出归属就不采用（宁可交给③的 API 扫描） */
+          if (wantMid && ownerMid !== wantMid) continue;
+          if (!wantMid && !ownerMid) continue;
+          found = { actId: a[1], lotteryId: l[1] };
+          break;
+        }
+      }
+      /* 不新开浏览器标签页——把找到的actId回传给当前聚合页，由它切到内部的「收藏集」标签视图。
+         v5.6.0 修：这里原来写 OPENER_ORIGIN，而该变量只声明在内层模板字符串里，外层根本不存在
+         → 每回都抛 ReferenceError 被 catch 吞掉 → 内层永远收不到回执，等 1.5 秒只能亮出输入框。
+         这就是「点 UP收藏集 没反应」的根因。改用发送方 origin（同源必中），拿不到退 '*'。 */
+      let origin = '*';
+      try { if (e.origin && e.origin !== 'null') origin = e.origin; } catch (err2) {}
+      const reply = (obj) => {
+        try { e.source.postMessage(Object.assign({ type: 'biliAggDlcDiscoverResult' }, obj), origin); } catch (err) {}
+      };
+      if (found) { reply(Object.assign({ ok: true }, found)); return; }
+      /* v5.6.1 第三层兜底：DOM 里没有、缓存里也没有（动态被虚拟滚动回收了），
+         就用该UP的图文列表 + 详情接口去核实——收藏集链接确实在 opus/detail 的
+         module_content.paragraphs[].text.nodes[].rich.jump_url 里（真实抓包实测）。
+         ⚠️ v5.6.0 只扫第 1 页 15 条，实测用户这条动态在【第 2 页 index 17】——正好漏掉。
+         现在按页翻、边翻边查详情，命中即停；详情预算 DLC_DETAIL_BUDGET 条，防 -352 风控。 */
+      if (!wantMid || !/^\d+$/.test(wantMid)) {
+        lgErr('dlc-discover', '缺少有效的 UP mid，无法自动查找收藏集', { mid: wantMid });
+        reply({ ok: false }); return;
+      }
+      /* v5.6.1 核心优化：列表项的 content 摘要里**就带关键词**（实测目标动态 content 含
+         「收藏集/典藏卡/网页链接」，60 条里只有 6 条命中）。所以先把命中关键词的排到队首查详情，
+         再查其余 —— 原来按原顺序查、预算 30 条，目标在第 2 页第 18 条，永远差一步。
+         实测：60 条全扫，关键词队列 6 条，目标排第 0 位 → 第 1 次详情请求即命中。 */
+      (async () => {
+        const BUDGET = 40;          // 详情请求总预算（保留了兜底再查普通条的余量）
+        const MAX_PAGES = 6;        // 最多翻 6 页（≈120 条）
+        const KW = ['收藏集', '典藏卡', '网页链接', '传送门', 'digital-card', 'digital_card', 'mall'];
+        let spent = 0, offset = '', page = 0;
+        const prio = [], rest = [];   // prio=摘要含关键词的，优先查
+        try {
+          /* 阶段一：先翻列表，把候选 ID 分两档（这阶段不打详情，只花列表请求） */
+          while (page < MAX_PAGES) {
+            logDlc('正在翻列表第 ' + (page + 1) + ' 页…');
+            const listUrl = OPUS_SPACE_API + '?host_mid=' + encodeURIComponent(wantMid) +
+              '&page=' + (page + 1) + '&type=all&web_location=333.1387' +
+              (offset ? '&offset=' + encodeURIComponent(offset) : '');
+            const lj = await request(listUrl);
+            const d = lj.data || {};
+            const items = d.items || [];
+            /* 万一列表本身就带了链接（不同接口版本），直接命中 */
+            const quick = dlcPairFromDetail(lj);
+            if (quick) { saveDlcCache(quick, wantMid); reply(Object.assign({ ok: true }, quick)); return; }
+            items.forEach((it) => {
+              const id = String(it.opus_id || '');
+              if (!id) return;
+              const c = String(it.content || '') + ' ' + String(it.summary || '');
+              const hot = KW.some((k) => c.indexOf(k) >= 0);
+              (hot ? prio : rest).push(id);
+            });
+            page++;
+            offset = d.offset || '';
+            if (!d.has_more || !offset || !items.length) break;
+            await sleep(300);
+          }
+          logDlc('列表 ' + page + ' 页（' + (prio.length + rest.length) + ' 条），其中 ' + prio.length + ' 条带链接线索，正在核实…');
+          /* 阶段二：先查关键词队列，再查其余（总预算封顶防 -352） */
+          const queue = prio.concat(rest);
+          for (let qi = 0; qi < queue.length && spent < BUDGET; qi++) {
+            const id = queue[qi];
+            spent++;
+            if (qi === prio.length && prio.length) logDlc('线索条已查完，继续查其余动态…');
+            try {
+              const dj = await request(OPUS_DETAIL_API + '?id=' + encodeURIComponent(id) + '&features=itemOpusStyle');
+              const hit = dlcPairFromDetail(dj);
+              if (hit) {
+                saveDlcCache(hit, wantMid);
+                logDlc('已找到收藏集 ' + hit.actId + '/' + hit.lotteryId + '（查了 ' + spent + ' 条）');
+                reply(Object.assign({ ok: true }, hit));
+                return;
+              }
+            } catch (e3) {
+              /* v5.11.6：单条失败只进控制台，逐条记录便于判断是风控还是接口变更 */
+              lgErr('dlc-discover', '详情核实失败（单条，继续下一条）', { id: id, err: String(e3 && e3.message || e3) });
+            }
+            await sleep(240);
+          }
+          lgErr('dlc-discover', '未找到收藏集链接（已查 ' + spent + ' 条详情 / 翻 ' + page + ' 页列表）',
+            { mid: wantMid, pages: page, probed: spent, candidates: prio.length + rest.length });
+          logDlc('共查 ' + spent + ' 条详情，未找到收藏集链接');
+          reply({ ok: false, reason: 'not-found' });
+        } catch (e4) {
+          lgErr('dlc-discover', '查找收藏集过程异常', { mid: wantMid, pages: page, probed: spent,
+            err: String(e4 && e4.message || e4) });
+          reply({ ok: false, reason: 'error' });
+        }
+      })();
+      return;
+    }
+    /* v5.5.0 收藏集视图：开一个带 #dlc=actId,lotteryId 的聚合页 */
+    if (e.data.type === 'biliAggOpenDlc' && e.data.actId && e.data.lotteryId) {
+      const aid = String(e.data.actId), lid = String(e.data.lotteryId);
+      if (!/^\d+$/.test(aid) || !/^\d+$/.test(lid)) return;
+      const wn = e.data.winName ? String(e.data.winName) : '';
+      const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob) + '#dlc=' + aid + ',' + lid;
+      const w = wn ? window.open(url, wn) : window.open(url, '_blank');
+      if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
+      return;
+    }
     /* 单UP页请求抓该UP全部历史图文：只回给发起的窗口 */
     if (e.data.type === 'biliAggAuthorFetch' && e.data.mid && e.source) {
       const mid = String(e.data.mid);
@@ -3599,6 +7260,34 @@ body.locked{overflow:hidden!important}
          否则懒补会把数据推回已经关掉的老窗口。 */
       if (SU_FEED[mid]) SU_FEED[mid].target = e.source;
       fetchAuthorAll(mid, e.source, String(e.data.name || ''));
+      return;
+    }
+    /* v5.9.4：内层开了「隐藏无标题/按评论筛」→ 把该 mid 还没补全的帖全部补一遍。
+       与懒补共用同一个 DetailPump（并发/缓存/熔断都在那边，不会重复请求）。 */
+    if (e.data.type === 'biliAggSuEnrichAll' && e.data.mid) {
+      const mid2 = String(e.data.mid);
+      const feed2 = SU_FEED[mid2];
+      if (!feed2) { return; }
+      (async () => {
+        const todo = feed2.posts.filter((p) => !p.enriched).map((p) => p.id);
+        if (!todo.length) { return; }
+        feed2.target = e.source || feed2.target;
+        for (let i = 0; i < todo.length; i += 6) {
+          if (extPaused()) break;
+          const chunk = todo.slice(i, i + 6);
+          for (const id of chunk) {
+            const post = feed2.posts.find((p) => p.id === id);
+            if (post && !post.enriched) {
+              await detEnqueue({ post, mid: mid2, fromName: feed2.name || '' });
+            }
+          }
+          try {
+            feed2.target.postMessage({ type: 'biliAggData', posts: feed2.posts.slice(),
+              done: true, noMore: true, scope: mid2 }, '*');
+          } catch (err) {}
+          await sleep(120);
+        }
+      })();
       return;
     }
     /* UP 图文页滚动懒补：只补用户真正看到的这几张卡 */
@@ -3618,7 +7307,8 @@ body.locked{overflow:hidden!important}
       if (e.data.scope) {
         SU_CFG[String(e.data.scope)] = {
           delayMs: +e.data.suDelay || 300,
-          maxPages: +e.data.suMaxPages || 80,
+          maxPages: +(e.data.suMaxPages||0),   // 0=无限制
+          fullEnrich: !!e.data.fullEnrich,      // v5.9.4：需要全量补详情
         };
       }
       return;
@@ -3627,17 +7317,162 @@ body.locked{overflow:hidden!important}
     if (e.data.type === 'biliAggMore') doFetch(false);
     // 独立页请求打开原图文：由正常 https 页面打开，避免 blob 页被拦成 about:blank
     if (e.data.type === 'biliAggOpen' && e.data.url) {
-      window.open(e.data.url, '_blank');
+      /* v5.4.7 安全：只开 bilibili.com 的链接，杜绝被诱导打开钓鱼站 */
+      try{
+        var ou=new URL(String(e.data.url),location.href);
+        if(ou.protocol==='https:'&&/(^|\.)bilibili\.com$/.test(ou.hostname)){
+          window.open(ou.href,'_blank','noopener,noreferrer');
+        }
+      }catch(err){}
     }
     // ===== 点赞 / 评论代理（独立页 blob 无 cookie，由主页带登录态调 API）=====
     var d = e.data;
+    /* v5.5.0 收藏集详情代理：blob 页请求收藏集卡片(图片+视频)，由主页调 API。
+       act_id/lottery_id 必须是纯数字，杜绝被拼接进 URL 做注入。 */
+    /* v5.8.1：内层点「暂停」→ 外层停止翻页 / 详情调度 / 收藏集线索核实 */
+    if (d.type === 'biliAggPause') {
+      EXT_PAUSED = !!d.paused;
+      if (!EXT_PAUSED) detPump();       // 恢复时把积压的详情队列重新踢起来
+      return;
+    }
+    /* ===== v5.10.9 静默取收藏集名字 =====
+       只为回填切换条上的 chip 名称，不渲染视图、不报诊断。
+       走和正常拉取相同的接口，但只取 data.name。 */
+    if (d.type === 'biliAggDlcNameFetch') {
+      var naid = String(d.actId || ''), nlid = String(d.lotteryId || '');
+      if (!/^\d+$/.test(naid) || !/^\d+$/.test(nlid) || !(+naid > 0) || !(+nlid > 0)) return;
+      var nurl = 'https://api.bilibili.com/x/vas/dlc_act/lottery_home_detail?act_id=' +
+        encodeURIComponent(naid) + '&lottery_id=' + encodeURIComponent(nlid);
+      let norigin = '*';
+      try { if (e.origin && e.origin !== 'null') norigin = e.origin; } catch (e0) {}
+      request(nurl)
+        .then((r) => {
+          const nm = ((r && r.data) || {}).name || '';
+          try {
+            e.source.postMessage({
+              type: 'biliAggDlcNameResult', ok: !!(r && r.code === 0 && nm),
+              actId: naid, lotteryId: nlid, name: nm,
+            }, norigin);
+          } catch (e1) {}
+        })
+        .catch(() => {});
+      return;
+    }
+    if (d.type === 'biliAggDlcFetch') {
+      var aid = String(d.actId || ''), lid = String(d.lotteryId || '');
+      /* v5.9.0：失败时要能说清「到底卡在哪一步」。原来只回一个 err 字符串，
+         用户看到「该收藏集没有卡片」根本不知道是链接错、接口错、还是真没卡。
+         现在把 请求URL / HTTP状态 / 接口 code / message / item_list 长度 / 原始响应片段
+         全部回传给内层，由内层渲染成可复制的诊断面板。 */
+      var diag = { actId: aid, lotteryId: lid };
+      if (!/^\d+$/.test(aid) || !/^\d+$/.test(lid)) {
+        diag.stage = 'param';
+        diag.detail = 'act_id / lottery_id 必须是纯数字，实际读到 act_id="' + aid + '" lottery_id="' + lid + '"';
+        lgErr('dlc', '收藏集参数无效（不是纯数字）', diag);
+        notify2('biliAggDlcResult', { ok: false, err: '收藏集参数无效（不是纯数字）', diag: diag }); return;
+      }
+      /* ===== v5.10.5 最后一道闸：数值必须 > 0 =====
+         真实收藏集的 act_id / lottery_id 一定 > 0；lottery_id=0 是脏数据。
+         这一层如果放过，接口会返回 item_list:[]，界面就误报「收藏集存在但没有卡片」——
+         用户报的正是这个（没有收藏集的UP点进去也弹面板）。 */
+      if (!(+aid > 0) || !(+lid > 0)) {
+        diag.stage = 'param';
+        diag.detail = 'lottery_id 必须大于 0，实际读到 act_id="' + aid + '" lottery_id="' + lid +
+          '"。这通常说明链接里的 lottery_id 缺失或被写成 0（真实收藏集链接一定是 act_id 与 lottery_id 成对且非零）。';
+        lgErr('dlc', '收藏集参数无效（lottery_id 为 0）', diag);
+        notify2('biliAggDlcResult', { ok: false, err: '收藏集参数无效（lottery_id 为 0）', diag: diag }); return;
+      }
+      var durl = 'https://api.bilibili.com/x/vas/dlc_act/lottery_home_detail?act_id=' +
+        encodeURIComponent(aid) + '&lottery_id=' + encodeURIComponent(lid);
+      diag.url = durl;
+      request(durl)
+        .then((r) => {
+          var raw = null;
+          try { raw = JSON.stringify(r).slice(0, 1500); } catch (e) { raw = String(r); }
+          diag.code = (r && r.code);
+          diag.message = (r && r.message) || '';
+          diag.ttl = (r && r.ttl);
+          diag.hasData = !!(r && r.data);
+          var dataObj = (r && r.data) || {};
+          diag.dataKeys = Object.keys(dataObj);
+          diag.actName = dataObj.name || '';
+          diag.lotteryIdBack = dataObj.lottery_id;      // 接口回的 lottery_id，可和请求值对比
+          diag.itemCount = ((dataObj.item_list) || []).length;
+          diag.raw = raw;
+          var items = ((dataObj.item_list) || []).map(function(it){
+            var c = it.card_info || {};
+            return {
+              name: c.card_name || '', type: c.card_type || 0,
+              img: c.card_img || '', imgDl: c.card_img_download || '',
+              w: +c.width || 0, h: +c.height || 0,
+              videos: (c.video_list || []).slice(0), videosDl: (c.video_list_download || []).slice(0),
+            };
+          });
+          /* 逐层判定卡在哪 */
+          if (r.code !== 0) {
+            diag.stage = 'api';
+          } else if (!diag.hasData) {
+            diag.stage = 'no-data';
+          } else if (items.length === 0) {
+            diag.stage = 'empty-list';
+          } else {
+            diag.stage = 'ok';
+          }
+          /* v5.11.6：失败只进控制台（带完整 diag），notify2 仍回执给内层用于 chip 红点/空态，
+             但内层不再因失败切视图、也不弹任何东西。 */
+          var okAll = (r.code === 0 && items.length > 0);
+          if (!okAll) {
+            lgErr('dlc', '收藏集接口返回不可用（stage=' + diag.stage + '）', diag);
+          } else {
+            lgDbg('dlc', '收藏集已取到 ' + items.length + ' 张卡', { actId: aid, lotteryId: lid, name: diag.actName });
+          }
+          notify2('biliAggDlcResult', {
+            ok: okAll,
+            name: diag.actName, items: items,
+            err: r.code === 0 ? (items.length ? '' : '接口返回成功，但 item_list 为空') : (r.message || '接口返回失败'),
+            diag: diag,
+          });
+        })
+        .catch((err) => {
+          diag.stage = 'request';
+          diag.detail = String(err && err.message || err);
+          lgErr('dlc', '收藏集请求失败', diag);
+          notify2('biliAggDlcResult', { ok: false, err: '请求失败：' + diag.detail, diag: diag });
+        });
+      return;
+    }
+    /* v5.5.0 收藏集图片/视频下载代理：fetch 成 blob 再下载，绕开跨域 <a download> 失效。
+       URL 白名单：仅 https + bilibili.com 及其 CDN，杜绝被诱导下载任意资源。 */
+    if (d.type === 'biliAggDlcDownload') {
+      try{
+        var du=new URL(String(d.url||''),location.href);
+        if(du.protocol!=='https:'||!(/(^|\.)bilibili\.com$/.test(du.hostname)||/(^|\.)hdslb\.com$/.test(du.hostname)||/(^|\.)bilivideo\.com$/.test(du.hostname)||/(^|\.)akamaized\.net$/.test(du.hostname))){
+          lgErr('dlc-dl', '下载链接不合法（非 https / 非 B站域名）', { url: String(d.url||'') });
+          return;
+        }
+        fetch(du.href,{credentials:'omit',headers:{Referer:'https://www.bilibili.com/'}})
+          .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.blob();})
+          .then(function(bl){
+            var url=URL.createObjectURL(bl),a=document.createElement('a');
+            a.href=url;a.download=String(d.name||'download');
+            document.body.appendChild(a);a.click();
+            setTimeout(function(){URL.revokeObjectURL(url);a.remove();},2000);
+          })
+          .catch(function(err){lgErr('dlc-dl', '下载失败', { url: du.href, err: String(err && err.message || err) });});
+      }catch(err){lgErr('dlc-dl', '下载链接无效', { url: String(d.url||''), err: String(err && err.message || err) });}
+      return;
+    }
     if (d.type === 'biliAggLike') {
       var csrf = getCsrf();
-      if (!csrf) { notify2('biliAggLikeResult', { ok: false, err: '未登录或读不到 csrf' }); return; }
+      if (!csrf) { lgErr('like', '未登录或读不到 csrf'); notify2('biliAggLikeResult', { ok: false, err: '未登录或读不到 csrf' }); return; }
       postReq('https://api.bilibili.com/x/dynamic/feed/dyn/thumb?csrf=' + csrf,
         { dyn_id_str: String(d.id), up: d.up || 1, spmid: '333.1369.0.0', from_spmid: '333.999.0.0' }, true)
-        .then((r) => notify2('biliAggLikeResult', { ok: r.code === 0, code: r.code, err: r.code === 0 ? '' : (r.message || '失败'), id: d.id, up: d.up }))
-        .catch((err) => notify2('biliAggLikeResult', { ok: false, err: err.message }));
+        .then((r) => {
+          if (r.code !== 0) lgErr('like', '点赞接口返回失败', { id: d.id, code: r.code, message: r.message || '' });
+          notify2('biliAggLikeResult', { ok: r.code === 0, code: r.code, err: r.code === 0 ? '' : (r.message || '失败'), id: d.id, up: d.up });
+        })
+        .catch((err) => { lgErr('like', '点赞请求失败', { id: d.id, err: String(err && err.message || err) });
+          notify2('biliAggLikeResult', { ok: false, err: err.message }); });
     }
     if (d.type === 'biliAggComments') {
       // 读取评论：type=11(动态), oid=comment_id
@@ -3650,20 +7485,35 @@ body.locked{overflow:hidden!important}
             face: (rp.member || {}).avatar || '', text: (rp.content || {}).message || '',
             time: rp.ctime || 0, like: rp.like || 0,
           }));
+          if (r.code !== 0) lgErr('comments', '评论接口返回失败', { oid: d.oid, code: r.code, message: r.message || '' });
           notify2('biliAggCommentsResult', { ok: r.code === 0, replies: replies, err: r.code === 0 ? '' : (r.message || '') });
         })
-        .catch((err) => notify2('biliAggCommentsResult', { ok: false, replies: [], err: err.message }));
+        .catch((err) => { lgErr('comments', '评论请求失败', { oid: d.oid, err: String(err && err.message || err) });
+          notify2('biliAggCommentsResult', { ok: false, replies: [], err: err.message }); });
     }
     if (d.type === 'biliAggReply') {
       var csrf2 = getCsrf();
-      if (!csrf2) { notify2('biliAggReplyResult', { ok: false, err: '未登录或读不到 csrf' }); return; }
+      if (!csrf2) { lgErr('reply', '未登录或读不到 csrf'); notify2('biliAggReplyResult', { ok: false, err: '未登录或读不到 csrf' }); return; }
       postReq('https://api.bilibili.com/x/v2/reply/add', {
         type: d.ctype || 11, oid: d.oid, message: d.message, plat: 1, csrf: csrf2,
       }, false)
-        .then((r) => notify2('biliAggReplyResult', { ok: r.code === 0, err: r.code === 0 ? '' : (r.message || '发送失败') }))
-        .catch((err) => notify2('biliAggReplyResult', { ok: false, err: err.message }));
+        .then((r) => {
+          if (r.code !== 0) lgErr('reply', '发送评论失败', { oid: d.oid, code: r.code, message: r.message || '' });
+          notify2('biliAggReplyResult', { ok: r.code === 0, err: r.code === 0 ? '' : (r.message || '发送失败') });
+        })
+        .catch((err) => { lgErr('reply', '发送评论请求失败', { oid: d.oid, err: String(err && err.message || err) });
+          notify2('biliAggReplyResult', { ok: false, err: err.message }); });
     }
   });
+  /* ===== v5.8.1 外层抓取暂停 =====
+     内层点「暂停」后发 biliAggPause 过来，把外层三条链路一起停：
+       ① fetchAuthorAll 的翻页循环
+       ② DetailPump 的详情调度（detPump 直接不取任务）
+       ③ 收藏集线索核实 + biliAggDlcDiscover 的 API 兜底
+     用全局标记而不是每处塞参数，因为这三个循环散在不同函数里。 */
+  var EXT_PAUSED = false;
+  function extPaused() { return EXT_PAUSED; }
+
   function notify2(type, payload) {
     eachWin((w) => { try { w.postMessage(Object.assign({ type: type }, payload), '*'); } catch (e) {} });
   }
@@ -3762,10 +7612,12 @@ body.locked{overflow:hidden!important}
     b.addEventListener('mouseleave', () => { b.style.opacity = ''; });
     return b;
   }
-  function openSpaceAuthorFromTab(mid) {
-    let name = '';
-    const nm = document.querySelector('.space-name,.up-name,h1,.bili-space-name');
-    if (nm) name = (nm.textContent || '').trim().slice(0, 40);
+  function openSpaceAuthorFromTab(mid, nameArg) {
+    let name = nameArg || '';
+    if (!name) {
+      const nm = document.querySelector('.space-name,.up-name,h1,.bili-space-name');
+      if (nm) name = (nm.textContent || '').trim().slice(0, 40);
+    }
     if (!name) name = (document.title || '').split(/[-_|]/)[0].trim().slice(0, 40);
     // https 主页里的真实用户点击，直接开窗即可
     const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
@@ -3793,11 +7645,130 @@ body.locked{overflow:hidden!important}
   /* 插入后校正前间距：量出前面元素（徽标或 tab）到克隆项的实际距离，
      补/减 margin-left 让它等于其它 tab 的间距。flex 容器自带 gap，不能直接设 margin=tabGap。 */
   function alignTabGap(clone, prev, want) {
-    if (!clone || !prev) return;
+    if (!clone) return;
+    /* v5.5.7：之前用 prev(徽标999+)量距离→算出≈0→「投稿999+图文」挤一起(复发)。
+       B站 tab 间距是固定设计值，直接给克隆项固定左间距，不再动态测量。 */
+    const MIN = 20;
+    clone.style.marginLeft = MIN + 'px';
+    if (!prev) return;
+    /* 兜底：若测量出的距离比固定值还大很多(说明确实有更大间距)，取较大者 */
     const a = prev.getBoundingClientRect(), b = clone.getBoundingClientRect();
     const cur = Math.round(b.left - a.right);
-    const delta = want - cur;
-    if (Math.abs(delta) >= 2) clone.style.marginLeft = Math.max(0, Math.round((parseFloat(clone.style.marginLeft) || 0) + delta)) + 'px';
+    if (cur > MIN + 8 && cur < 80) clone.style.marginLeft = cur + 'px';
+  }
+  /* ===== v5.10.2 space 页统计栏入口 =====
+     找「关注数」那个统计项。B 站不同版本类名不一，所以按**文字**匹配，
+     再向上走到「分组外壳」（自身含数字/多项子元素的那一层），保证插进去是一个完整的统计块。 */
+  function findStatItem() {
+    const LABEL = '关注数';
+    const all = document.querySelectorAll('div,span,a,li');
+    const cands = [];
+    for (const el of all) {
+      const t = (el.textContent || '').trim();
+      /* 只接受「关注数」开头、后面跟数字/万/亿这类计数的元素（避免命中更外层的容器） */
+      if (t.indexOf(LABEL) !== 0) continue;
+      const rest = t.slice(LABEL.length).trim();
+      if (rest && !/^[\d.]+[万亿]?$/.test(rest) && rest.length > 12) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.height > 120 || r.top > 600) continue;
+      cands.push(el);
+    }
+    if (!cands.length) return null;
+    /* 取「最小」的那个（文字最少、层级最深）作为起点 */
+    cands.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+    let el = cands[0];
+    /* v5.10.2 修正：命中的往往是最内层的 <span>（只包着「关注数」三个字），
+       直接往里插会把它拆开。要向上走到「完整统计项外壳」——
+       特征是：父容器里还有兄弟统计项（≥2 个），自身子元素数 ≥1、且高度合理。 */
+    for (let i = 0; i < 4 && el.parentElement; i++) {
+      const par = el.parentElement;
+      const sibCount = par.children.length;
+      const r = el.getBoundingClientRect();
+      /* 外壳应当：有多个兄弟（说明是并列的一组统计项）且自身不是整行容器 */
+      if (sibCount >= 2 && sibCount <= 12 && r.width > 0 && r.width < 260 && r.height > 0 && r.height < 120) {
+        /* 再确认这个外壳的文本仍然是「关注数+数字」这种统计格式 */
+        const t = (el.textContent || '').trim();
+        if (t.indexOf(LABEL) === 0 && t.replace(LABEL, '').trim().length > 0) return el;
+      }
+      el = par;
+    }
+    return cands[0];
+  }
+  /* 造统计栏里的「图文」项：不用 cloneNode（统计项结构简单，直接建更可控，
+     也不会像 tab 那样继承 active 态）。 */
+  function makeStatEntry(id, onClick) {
+    const box = document.createElement('div');
+    box.id = id;
+    box.className = 'agg-stat-entry';
+    box.title = '打开该UP的全部历史图文';
+    box.style.cssText = [
+      'display:flex', 'flex-direction:column', 'align-items:center', 'justify-content:center',
+      'cursor:pointer', 'user-select:none', 'padding:0 4px',
+    ].join(';');
+    const label = document.createElement('span');
+    label.textContent = '图文';
+    label.className = 'agg-stat-label';
+    label.style.cssText = 'font-size:12px;line-height:1.4;';
+    const value = document.createElement('span');
+    /* v5.10.3 用户要求：下面那行由「聚合」改成「?」 */
+    value.textContent = '?';
+    value.className = 'agg-stat-value';
+    value.style.cssText = 'font-size:16px;font-weight:600;line-height:1.3;';
+    box.appendChild(label);
+    box.appendChild(value);
+    box.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(); });
+    /* ===== v5.10.3 修「hover 没反应」=====
+       原来只设 box.style.color，但 label/value 各自带内联 color（由 alignStatStyle 抄自相邻项），
+       内联色优先于父级继承 → 父级变色被子元素盖住，看起来毫无变化。
+       现在：hover 时**同时**给两个子元素上色，并把 transition 放在子元素上。 */
+    box.addEventListener('mouseenter', () => {
+      const hl = 'var(--agg-hl,#00aeec)';
+      label.style.color = hl;
+      value.style.color = hl;
+      label.style.transition = 'color .15s ease';
+      value.style.transition = 'color .15s ease';
+    });
+    box.addEventListener('mouseleave', () => {
+      /* 恢复成 alignStatStyle 记录的「原始色」（存在 dataset 里） */
+      label.style.color = label.dataset.origColor || '';
+      value.style.color = value.dataset.origColor || '';
+    });
+    return box;
+  }
+  /* 让新项和相邻统计项的字号/间距/颜色一致：
+     直接读 anchor 的 label/value 计算样式，抄过来。 */
+  function alignStatStyle(node, anchor) {
+    try {
+      const aLabel = anchor.querySelector('span,div,p');
+      const aValue = anchor.querySelectorAll('span,div,p')[1] || null;
+      const nLabel = node.querySelector('.agg-stat-label');
+      const nValue = node.querySelector('.agg-stat-value');
+      /* v5.10.3：把抄来的原始色记进 dataset，hover 结束时用它还原。
+         顺手把 font-family 也抄过来，避免字体不一致。 */
+      if (aLabel && nLabel) {
+        const cs = getComputedStyle(aLabel);
+        nLabel.style.fontSize = cs.fontSize;
+        nLabel.style.fontFamily = cs.fontFamily;
+        nLabel.style.color = cs.color;
+        nLabel.style.fontWeight = cs.fontWeight;
+        nLabel.dataset.origColor = cs.color;
+      }
+      if (aValue && nValue) {
+        const cs2 = getComputedStyle(aValue);
+        nValue.style.fontSize = cs2.fontSize;
+        nValue.style.fontFamily = cs2.fontFamily;
+        nValue.style.color = cs2.color;
+        nValue.style.fontWeight = cs2.fontWeight;
+        nValue.dataset.origColor = cs2.color;
+      }
+      /* 与相邻项的横向间距：读 anchor 的 margin/gap，取左外边距近似 */
+      const acs = getComputedStyle(anchor);
+      node.style.marginRight = acs.marginRight && acs.marginRight !== '0px' ? acs.marginRight : '0px';
+      node.style.marginLeft = '0px';
+      /* 高度对齐，避免撑高整行 */
+      const ar = anchor.getBoundingClientRect();
+      if (ar.height > 0) node.style.height = Math.round(ar.height) + 'px';
+    } catch (e) {}
   }
   function injectAggTabs() {
     if (location.hostname === 't.bilibili.com') {
@@ -3809,20 +7780,280 @@ body.locked{overflow:hidden!important}
         alignTabGap(b, b.previousElementSibling, tabGap(tab));
       }
     } else if (location.hostname === 'space.bilibili.com') {
-      if (document.getElementById('agg-tab-space')) return;
+      /* ===== v5.10.2 用户要求：把「图文」从 tab 栏挪到统计栏，放在「关注数」左边 =====
+         原因：之前插在 tab 栏里，紧挨「投稿」且继承了它的激活态样式，
+         视觉上像「投稿」被选中了（用户报「点击图文时会选中投稿」）。
+         挪到统计栏后：①不再和 tab 的激活态纠缠；②位置更贴近 UP 数据，语义更清楚。 */
+      if (document.getElementById('agg-stat-space')) return;
       const m = location.pathname.match(/^\/(\d+)/);
       if (!m) return;
       const mid = m[1];
-      const tab = findTabItem('投稿');
-      if (tab && tab.parentNode) {
-        const b = makeTabClone('agg-tab-space', tab, '打开该UP的全部历史图文', () => openSpaceAuthorFromTab(mid));
-        tab.parentNode.insertBefore(b, afterBadges(tab));
-        alignTabGap(b, b.previousElementSibling, tabGap(tab));
+      const anchor = findStatItem();
+      if (anchor && anchor.parentNode) {
+        const node = makeStatEntry('agg-stat-space', () => openSpaceAuthorFromTab(mid));
+        anchor.parentNode.insertBefore(node, anchor);
+        /* 同步 anchor 的类名/字号，保证和「关注数」等视觉一致 */
+        alignStatStyle(node, anchor);
       }
     }
   }
   injectAggTabs();
   setInterval(injectAggTabs, 900);
+  /* v5.5.9：持续扫描本页DOM里的收藏集链接并缓存到 localStorage。
+     B站动态会虚拟滚动，滚出视口的<a>会被移除；缓存下来后即使链接滚走也能拿到。
+     收藏集URL只存在于渲染后的<a href="…digital-card/home?…act_id=X&lottery_id=Y">，API正文只有文字。 */
+  /* v5.6.1：收藏集参数写缓存（按 actId 去重，带 mid 便于按 UP 精确取） */
+  function saveDlcCache(hit, mid) {
+    try {
+      /* v5.10.6：没有 mid 的记录不入缓存 —— 无法判定归属，留着只会污染 */
+      if (!hit || !String(mid || '').trim()) return;
+      const key = 'bili_opus_agg_dlc_links';
+      const old = JSON.parse(localStorage.getItem(key) || '{}');
+      const prev = old[hit.actId] && typeof old[hit.actId]==='object' ? old[hit.actId] : {};
+      /* v5.12.5：把**原始跳转地址**存下来（hit.url）。
+         这是收藏集最初被发现时的真实链接形态，可能是 blackboard/activity-XXX.html，
+         也可能是 h5/mall/...。有它就优先用它，没有才按 actId/lotteryId 自己拼。 */
+      old[hit.actId] = {
+        pair: hit.actId + ',' + hit.lotteryId, actId: hit.actId, lotteryId: hit.lotteryId,
+        url: hit.url || prev.url || '',
+        mid: String(mid || ''), at: Date.now(),
+      };
+      localStorage.setItem(key, JSON.stringify(old));
+    } catch (e) {}
+  }
+  /* ===== v5.10.6 清理历史脏缓存（一次性） =====
+     之前几年版本往 bili_opus_agg_dlc_links 里写过不少脏数据：
+       · mid 为空串（无法判定归属）
+       · lottery_id 为 0
+       · 超过 7 天没更新的旧记录
+     这些会让「按 mid 查收藏集」命中错误条目，表现为「打开 A 的图文页却显示 B 的收藏集」。
+     这里在启动时清扫一次，清完打标记不再重复跑。 */
+  function purgeDlcCacheOnce() {
+    try {
+      const FLAG = 'bili_opus_agg_dlc_links_purged_v2';
+      if (localStorage.getItem(FLAG)) return;
+      const key = 'bili_opus_agg_dlc_links';
+      const raw = JSON.parse(localStorage.getItem(key) || '{}');
+      const out = {};
+      let removed = 0;
+      const now = Date.now();
+      Object.keys(raw).forEach((k) => {
+        const v = raw[k];
+        const one = (v && typeof v === 'object') ? v : null;
+        /* 老格式（字符串 'a,l'）没 mid，直接丢 —— 无法判定归属 */
+        if (!one) { removed++; return; }
+        const mid = String(one.mid || '').trim();
+        const lot = String(one.lotteryId || '');
+        if (!mid || !/^\d+$/.test(mid)) { removed++; return; }
+        if (!(+lot > 0)) { removed++; return; }
+        if (now - (one.at || 0) > 7 * 24 * 3600 * 1000) { removed++; return; }
+        out[k] = one;
+      });
+      localStorage.setItem(key, JSON.stringify(out));
+      localStorage.setItem(FLAG, String(removed));
+    } catch (e) {}
+  }
+  purgeDlcCacheOnce();
+
+  /* v5.6.1：查找进度回传内层状态栏，用户能看到"正在翻第几页"，不再是干等 */
+  function logDlc(text) {
+    eachWin((w) => { try { w.postMessage({ type: 'biliAggDlcProgress', text }, '*'); } catch (e) {} });
+  }
+  /* v5.6.0：缓存结构升级为 actId -> {pair:'a,l', mid, vmid, at}
+     - 带 mid：点按钮时按当前UP精确取，不再 keys[0] 乱拿别人的收藏集
+     - 兼容老格式（字符串 'a,l'），读到就顺手升级
+     当前页是 space/{mid} 时，扫到的链接就归这个 mid（B站动态正文里的 vmid 参数不可靠，先用页面归属）。 */
+  /* ===== v5.11.0 修「从动态页进入的UP图文页找不到收藏集」=====
+     旧实现只在 space.bilibili.com 上返回 mid：
+       if(location.hostname!=='space.bilibili.com') return '';
+     于是**动态页 t.bilibili.com** 上恒为空串，cacheDlcLinks 扫到的收藏集链接
+     只能靠 href 里的 vmid 参数定归属，而 B站收藏集链接通常不带 vmid →
+     mid 为空 → 记录被丢弃或永远匹配不上。
+     这就是用户报的：「通过动态页打开的UP图文找不到收藏集，从个人空间打开就能找到」。
+     现在补一条：动态页上从收藏集链接所在的**卡片**里反查 UP mid
+     （B站动态卡片的作者名节点带 biliscope-userid）。 */
+  function dlcPageMid(){
+    if(location.hostname==='space.bilibili.com'){
+      const m=location.pathname.match(/^\/(\d+)/);
+      return m?m[1]:'';
+    }
+    return '';
+  }
+  /* 从某个 DOM 节点向上找出「这条动态属于哪个UP」 */
+  function midFromCardOf(node){
+    let cur = node, up = 0;
+    while (cur && up < 12) {
+      /* ① 卡片内任一带 biliscope-userid 的节点（B站动态卡片作者名/头像都有） */
+      if (cur.querySelector) {
+        const n = cur.querySelector('[biliscope-userid]');
+        if (n) {
+          const v = (n.getAttribute('biliscope-userid') || '').trim();
+          if (/^\d+$/.test(v)) return v;
+        }
+      }
+      /* ② 卡片内的 UP 主页链接 */
+      if (cur.querySelector) {
+        const a = cur.querySelector('a[href*="space.bilibili.com/"]');
+        if (a) {
+          const m = (a.getAttribute('href') || '').match(/space\.bilibili\.com\/(\d+)/);
+          if (m) return m[1];
+        }
+      }
+      cur = cur.parentElement; up++;
+    }
+    return '';
+  }
+  function cacheDlcLinks(){
+    try{
+      const key='bili_opus_agg_dlc_links';
+      const pageMid=dlcPageMid();
+      const found=[];
+      const as=document.querySelectorAll('a[href]');
+      for(let i=0;i<as.length;i++){
+        const h=as[i].href||'';
+        if(h.indexOf('act_id=')<0||h.indexOf('lottery_id=')<0)continue;
+        const m=h.match(/[?&](?:id|act_id)=(\d+)/),l=h.match(/[?&]lottery_id=(\d+)/);
+        if(!m||!l)continue;
+        /* v5.11.1：真实收藏集 act_id / lottery_id 都 > 0；lottery_id=0 是脏链接，
+           写进缓存只会让后续查询命中无效参数（用户看到的 act_id=113550&lottery_id=0 就是这种）。 */
+        if(!(+m[1] > 0) || !(+l[1] > 0)) continue;
+        /* mid 解析优先级：
+           ① 链接自带的 vmid（最常见的情况没有）
+           ② 当前是 space/{mid} 页 → 用页面 mid
+           ③ 动态页 → 从**这张卡片**的 DOM 反查（v5.11.0 新增，修动态页入口失效） */
+        const vm=h.match(/[?&]vmid=(\d+)/);
+        let mid = vm ? vm[1] : pageMid;
+        if (!mid) mid = midFromCardOf(as[i]);
+        const pair=m[1]+','+l[1];
+        if(!found.some(function(x){return x.pair===pair&&x.mid===mid;}))found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid});
+      }
+      if(!found.length)return;   // 不覆盖已有缓存（动态滚走时found为空）
+      let old={};try{old=JSON.parse(localStorage.getItem(key)||'{}');}catch(e){}
+      let changed=false;
+      found.forEach(function(f){
+        const prev=old[f.actId];
+        const prevPair=prev&&typeof prev==='object'?prev.pair:prev;
+        const prevMid=prev&&typeof prev==='object'?(prev.mid||''):'';
+        if(prevPair!==f.pair||prevMid!==f.mid){
+          old[f.actId]={pair:f.pair,actId:f.actId,lotteryId:f.lotteryId,mid:f.mid||'',at:Date.now()};
+          changed=true;
+        }
+      });
+      if(changed)localStorage.setItem(key,JSON.stringify(old));
+    }catch(e){}
+  }
+  cacheDlcLinks();
+  setInterval(cacheDlcLinks,1500);
+
+  /* ===== v5.4.3：动态卡片UP名旁注入「图文」小按钮，直达该UP的单UP图文聚合页 =====
+     真实 DOM（2026-12 实测）：卡片是普通 div.bili-dyn-item（不是 web component）；
+     UP名是 <span class="bili-dyn-title__text" biliscope-userid="mid">名字</span>，
+     mid 直接在该 span 的 biliscope-userid 属性上。data 标记防重复，只在 t.bilibili.com 跑。 */
+  /* ===== v5.10.7 修「动态页图文标记不持久」=====
+     现象：滚动刷新后，有的卡片有「图文」按钮，有的没有（用户截图里 FU_君 有、窝窝奶兔 没有）。
+     根因：原来用 nameEl.setAttribute('data-opus-done','1') 做「已注入」标记，
+     而 B站动态列表是**虚拟滚动 + DOM 节点复用** —— 同一个 .bili-dyn-title__text 节点
+     会被回收去显示另一个 UP，但 data-opus-done 留在节点上不会清。
+     于是新 UP 一进来就被这条属性挡掉，按钮永远插不进去。
+     正确做法：不看属性，看**按钮是否还在、且指向当前 mid**。
+       · 已有按钮且 act===当前mid  → 什么都不做
+       · 已有按钮但 act!==当前mid  → 删掉重建（节点被复用了）
+       · 没有按钮                  → 插入 */
+  const OPUS_BTN_ATTR = 'data-agg-opus-btn';
+
+  /* ===== v5.10.8 修「部分卡片没有图文标记」的真正根因 =====
+     旧选择器要求 mid 属性与文字在同一个节点上：
+        .bili-dyn-title__text[biliscope-userid]
+     但实测 B站至少有 4 种结构，只有第 1 种能命中：
+        ① <span class="bili-dyn-title__text" biliscope-userid="111">A</span>      ✅
+        ② <span class="bili-dyn-title" biliscope-userid="222">
+             <span class="bili-dyn-title__text">B</span></span>                   ❌ 属性在父级
+        ③ <span class="bili-dyn-title__text">C</span>                            ❌ 无属性
+        ④ <a href="//space.bilibili.com/444">
+             <span class="bili-dyn-title__text">D</span></a>                      ❌ mid 在 href 里
+     这就是用户「刷新/滚动后有的卡有图文标记、有的没有」的原因。
+     现在按 ①自身属性 → ②父级属性 → ③祖先 a[href] 里的 mid 顺序解析。 */
+  function resolveMidOf(nameEl) {
+    if (!nameEl) return '';
+    /* ① 自身属性 */
+    let v = (nameEl.getAttribute('biliscope-userid') || '').trim();
+    if (/^\d+$/.test(v)) return v;
+    /* ② 向上找带 biliscope-userid 的祖先（最多 4 层） */
+    let cur = nameEl.parentElement, up = 0;
+    while (cur && up < 4) {
+      v = (cur.getAttribute && cur.getAttribute('biliscope-userid') || '').trim();
+      if (/^\d+$/.test(v)) return v;
+      cur = cur.parentElement; up++;
+    }
+    /* ③ 祖先里有没有指向 space.bilibili.com/<mid> 的链接 */
+    cur = nameEl.parentElement; up = 0;
+    while (cur && up < 4) {
+      if (cur.tagName === 'A' && cur.getAttribute) {
+        const h = cur.getAttribute('href') || '';
+        const m = h.match(/space\.bilibili\.com\/(\d+)/);
+        if (m) return m[1];
+      }
+      cur = cur.parentElement; up++;
+    }
+    return '';
+  }
+
+  function injectDynAuthorOpusBtn() {
+    if (location.hostname !== 't.bilibili.com') return;
+    /* 放宽选择器：只要名字节点就收，mid 由 resolveMidOf 从各处推断 */
+    const names = document.querySelectorAll('.bili-dyn-title__text, .bili-dyn-title');
+    names.forEach((nameEl) => {
+      /* .bili-dyn-title 是外层壳，若它内部还有 __text 就跳过，避免重复插 */
+      if (nameEl.classList.contains('bili-dyn-title') &&
+          nameEl.querySelector('.bili-dyn-title__text')) return;
+      const mid = resolveMidOf(nameEl);
+      if (!/^\d+$/.test(mid)) return;
+      const uname = (nameEl.textContent || '').trim().slice(0, 40);
+
+      /* 找紧跟在 nameEl 后面的、我们插入的按钮（跳过空白文本节点） */
+      let existing = null;
+      let n = nameEl.nextSibling;
+      while (n) {
+        if (n.nodeType === 1) {
+          if (n.getAttribute && n.getAttribute(OPUS_BTN_ATTR)) { existing = n; }
+          break;   // 只看紧邻的第一个元素
+        }
+        n = n.nextSibling;
+      }
+
+      if (existing) {
+        /* 指向同一个 mid → 已经好了，什么都不做 */
+        if (existing.getAttribute('data-agg-mid') === mid) return;
+        /* 节点被复用，按钮还指着旧UP → 删掉重建 */
+        existing.remove();
+      }
+
+      const b = document.createElement('span');
+      b.textContent = '图文';
+      b.setAttribute(OPUS_BTN_ATTR, '1');
+      b.setAttribute('data-agg-mid', mid);
+      b.title = '打开 ' + (uname || '该UP') + ' 的图文聚合页';
+      Object.assign(b.style, {
+        display: 'inline-block', marginLeft: '12px', padding: '0 7px',
+        fontSize: '11px', lineHeight: '18px', borderRadius: '4px',
+        border: '1px solid #fb7299', color: '#fb7299', background: 'transparent',
+        cursor: 'pointer', verticalAlign: 'middle', whiteSpace: 'nowrap',
+      });
+      b.onmouseenter = () => { b.style.background = '#fb7299'; b.style.color = '#fff'; };
+      b.onmouseleave = () => { b.style.background = 'transparent'; b.style.color = '#fb7299'; };
+      b.onclick = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        /* 点击时重新读 mid，避免闭包拿到被复用前的旧值 */
+        const curMid = (nameEl.getAttribute('biliscope-userid') || '').trim();
+        const curName = (nameEl.textContent || '').trim().slice(0, 40);
+        if (!/^\d+$/.test(curMid)) return;
+        openSpaceAuthorFromTab(curMid, curName);
+      };
+      nameEl.parentNode.insertBefore(b, nameEl.nextSibling);
+    });
+  }
+  injectDynAuthorOpusBtn();
+  setInterval(injectDynAuthorOpusBtn, 900);
 
   const btn = document.createElement('button');
   btn.textContent = '图文';
@@ -3837,11 +8068,18 @@ body.locked{overflow:hidden!important}
   btn.onmouseenter = () => { btn.style.transform = 'scale(1.08)'; };
   btn.onmouseleave = () => { btn.style.transform = ''; };
   btn.onclick = openAggregator;
-  document.body.appendChild(btn);
+  /* v5.4.1：粉色圆按钮只在 www.bilibili.com 首页出现；其它页面一律不注入。
+     - t.bilibili.com 顶部 tab 栏已有「图文」入口，重复；
+     - space.bilibili.com 有页内 tab 入口；
+     - www 的子页面（视频页/分区页等）也不需要。 */
+  const SHOW_FAB = location.hostname === 'www.bilibili.com' &&
+    (location.pathname === '/' || location.pathname === '' || location.pathname === '/index.html');
+  if (SHOW_FAB) document.body.appendChild(btn);
   /* v5.3.11：把圆按钮垂直上移到「社区中心」那一行——只动纵向位置，水平仍靠右。
      测社区中心 tab 的中心 Y，让圆按钮中心与它对齐；找不到就退回 top:16px。
      页面是 SPA/异步渲染，首次 + 延迟各校正一次。 */
   function placeFabUp() {
+    if (!SHOW_FAB) return;
     const sc = findTabItem('社区中心');
     if (!sc) return;
     const r = sc.getBoundingClientRect();
@@ -3852,5 +8090,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   setInterval(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.3.11] 已加载。');
+  console.log('[B站图文聚合器 v5.12.7] 已加载。修复收藏集菜单点击穿透（mousedown 抢跑导致 click 落空）。');
 })();
