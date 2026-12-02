@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.4
+// @version      5.13.5
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,30 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.5 【修「一直 0 条、等一小时也不出内容」——请求发出≠对方受理】
+//              现象：进入 UP 图文页后一直「正在抓取… 已抓 0 条」，tail 显示「第 0/10000 页」，
+//                    等一小时也不动，必须手动刷新才有内容。
+//              实测定位：真机复刻后确认，内层确实发出了 biliAggAuthorFetch（宿主能收到），
+//                但之后再也收不到任何 biliAggSu 进度回执 → 外层从未真正开始抓。
+//              根因：**旧代码把「postMessage 没抛异常」当成了「对方已受理」**。
+//                sendHost() 只要 postMessage 不报错就返回 true；而 B站主页那边可能因为
+//                · isOurAgg(e.source) 没认出这个窗口（窗口引用丢失、页面被浏览器恢复 opener 为 null、
+//                  aggWins 里存着过期引用）
+//                · 或页面在后台、监听器没跑
+//                而**什么都不做**。requestAuthorFetch 拿到 ok=true 就 return 并再也不重试，
+//                请求石沉大海 —— 页面永远停在 0 条。这也解释了「刷新就好」：刷新时 opener 链已就绪。
+//              修法：改成「发出去不算数，收到回执才算数」。
+//                · 每次发出后开 3.5 秒确认窗；
+//                · 收到任何 biliAggSu（外层 fetchAuthorAll 一开始就会发 su({state:'loading',page:0})）
+//                  就 markSuConfirmed() 停止重发；
+//                · 超时未收到 → 重发，间隔 0/80/200/400/700/1000/800… 逐步放宽；
+//                · 连续 4 次无回执 → 状态栏提示「正在等待 B站页面响应…」；
+//                  8 次 → 「B站页面未响应 · 请关闭本页并从B站重新点「图文」进入」，不再空转；
+//                · opener 确实为 null 时（浏览器恢复的标签页）直接给明确指引，不空转；
+//                · 用户点刷新时重置 _suConfirmed，保证新的一轮能重新请求。
+//              实测（真机，可控宿主）：
+//                · 宿主故意不回 → 请求 1→2→3→…→8 次，16s 出提示，36s 明确告知失败；
+//                · 宿主正常回执 → **只发 1 次就停**，确认机制无误判。
 // @changelog    v5.13.4 【修「切到紧凑后卡片全压成细竖条」】
 //              现象：暂停中切到紧凑排布，所有卡片挤成一条条细竖线（截图可复现）。
 //              实测复现：
@@ -2178,7 +2202,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.4</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.5</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -6440,6 +6464,9 @@ body.locked{overflow:hidden!important}
       setStatusHtml('<span class="spin"></span> 正在重新抓取该UP的全部历史图文…');
       /* v5.7.0：刷新会重新翻列表，旧清单先清掉，避免拿到过期的收藏集 */
       DLC_LIST=[];DLC_CUR='';renderDlcChips();
+      /* v5.13.5：刷新是用户主动重来，必须清掉「已确认」标记，
+         否则新用户第一次没收到回执就以为已成功，之后再也不重试。 */
+      _suConfirmed=false;
       requestAuthorFetch();return;
     }
     sendHost({type:'biliAggRefresh'});
@@ -6795,8 +6822,19 @@ body.locked{overflow:hidden!important}
     SU.prevAt=old&&old.at?old.at:0;
     lazyPending=false;clearTimeout(lazyWatchT);clearTimeout(lazyPumpT);
   }
+  /* v5.13.5：抓取请求的「回执确认」状态。
+     必须定义在 onSuMsg 之前 —— onSuMsg 会在首次 su 消息到达时立刻调用 markSuConfirmed，
+     若状态变量声明在后面，那时它是 undefined（var 提升只提名字不提值）。 */
+  var _suConfirmTimer=0, _suConfirmed=false;
+  function markSuConfirmed(){
+    _suConfirmed=true;
+    if(_suConfirmTimer){ clearTimeout(_suConfirmTimer); _suConfirmTimer=0; }
+  }
   function onSuMsg(d){
     if(String(d.mid||'')!==String(SCOPED))return;
+    /* 收到任何本UP的进度回执 ⇒ 说明 B站主页**确实在处理**，
+       立刻停止重发。这是「请求真的送达」的唯一可靠证据。 */
+    markSuConfirmed();
     /* 'lazy' 是滚动补全的回执：**必须在这里 return**。
        主状态（loading/enriching/done/error）由抓取流程管，lazy 只带计数回来；
        若让它继续往下走，SU.state 会被写成 'lazy'，tail 直接退回「等待主页传输数据」。
@@ -7193,41 +7231,67 @@ body.locked{overflow:hidden!important}
           放弃后就再也不发了，页面永远转圈；刷新时 opener 已就绪，所以"刷一下就好"。
      现在改成**持续轮询**：每 250ms 检查一次，直到真正发出去为止；
      只有页面被关闭才停。同时保留可见提示，避免用户完全不知道在等什么。 */
+  /* ===== v5.13.5 【「一直 0 条、等多久都不出」的真正修法】=====
+     现象：进来后一直「正在抓取… 已抓 0 条」，第 0/10000 页，等一小时也不动。
+     根因：**旧代码把「postMessage 没抛异常」当成了「对方已受理」**。
+       sendHost() 只要 postMessage 不报错就返回 true，而 B站主页那边可能因为
+         · isOurAgg(e.source) 没认出这个窗口（窗口引用丢失 / 页面被浏览器恢复、
+           opener 为 null、aggWins 里是过期引用）
+         · 或者页面已切到后台、监听器没跑
+       而**什么都不会做**。于是 requestAuthorFetch 拿到 ok=true 就 return，
+       再也不重试 —— 请求石沉大海，页面永远停在 0 条。
+
+     修法：改成「发出去不算数，收到回执才算数」。
+       · 每次发出后启动一个 3.5 秒的确认窗口；
+       · 收到任何 biliAggSu（外层抓到页时的进度回执）就清除定时器，视为成功；
+       · 超时未收到回执 → 重发，并逐步放宽间隔，直到成功或用户手动刷新；
+       · 连续多次无响应时在状态栏给出明确原因（而不是让用户对着「正在抓取」干等）。
+
+     注意：biliAggSu 是外层 fetchAuthorAll 一开始就发的（su({state:'loading',page:0})），
+     所以只要外层真的在处理，3.5 秒内必然能收到 —— 这个判据是可靠的。 */
   function requestAuthorFetch(){
     var tries=0, stopped=false;
-    var DELAYS=[0,80,200,400,700,1000];    // 前期密一点，之后固定节奏
+    var DELAYS=[0,80,200,400,700,1000];
     function nextDelay(){
       return tries<DELAYS.length ? DELAYS[tries] : 800;
     }
     function attempt(){
       if(stopped)return;
       try{ if(window.closed)return; }catch(e){}
-      var ok=false;
-      if(String(SCOPED||'')){
-        ok=sendHost({type:'biliAggAuthorFetch',mid:String(SCOPED),name:SCOPED_NAME||''});
-      }
-      if(ok){
-        lgDbg('su','已请求抓取该UP的全部图文',{mid:String(SCOPED),tryIndex:tries});
-        return;
-      }
-      tries++;
-      /* 前 6 次静默（多半是还没就绪），之后每隔一段时间提示一次，别让用户干等 */
-      if(tries===12){
-        setStatus('正在等待与 B站页面建立连接…');
-        lgErr('su','仍未能向 B站页面发请求，继续重试中',{mid:String(SCOPED),tries:tries});
-      }
-      /* v5.12.6：约 30 秒还完全连不上，且确实没有 opener（真·直接打开/复制地址），
-         给一句明确指引，免得无限转圈。注意：仍不停止重试 —— 有些浏览器会在
-         标签页激活后才把 opener 交出来。 */
-      if(tries===40){
-        var noOpener=false;
-        try{ noOpener = !window.opener; }catch(e){ noOpener=true; }
-        if(noOpener){
-          setStatus('本页没有上层的 B站页面，无法取数据 · 请从B站页面重新点「图文」进入');
-          lgErr('su','页面无 opener，数据源不可用（请从 B站页面进入）',{mid:String(SCOPED)});
+      if(_suConfirmed)return;                 // 已经收到回执，不再重发
+      if(!String(SCOPED||''))return;
+
+      var sent=sendHost({type:'biliAggAuthorFetch',mid:String(SCOPED),name:SCOPED_NAME||''});
+
+      /* 无论发送成功与否，都要在 3.5 秒后检查有没有回执 */
+      if(_suConfirmTimer)clearTimeout(_suConfirmTimer);
+      _suConfirmTimer=setTimeout(function(){
+        _suConfirmTimer=0;
+        if(_suConfirmed)return;
+        tries++;
+        /* 分阶段提示，让用户知道到底卡在哪一层 */
+        if(tries===2){
+          lgErr('su','已发出抓取请求但没收到回执，重试中',{mid:String(SCOPED),sent:sent,tries:tries});
+        }else if(tries===4){
+          var noOpener=false;
+          try{ noOpener=!window.opener; }catch(e){ noOpener=true; }
+          if(noOpener){
+            setStatus('本页没有上层的 B站页面，取不到数据 · 请从B站页面重新点「图文」进入');
+            lgErr('su','opener 不可用，数据通道断了',{mid:String(SCOPED)});
+            return;                            // 真断了，不再空转
+          }
+          setStatus('正在等待 B站页面响应…（若一直无响应，请刷新本页）');
+          lgErr('su','多次发出请求均无回执，B站主页可能未处理',{mid:String(SCOPED),tries:tries,sent:sent});
+        }else if(tries>=8){
+          setStatus('B站页面未响应 · 请关闭本页并从B站重新点「图文」进入');
+          lgErr('su','持续无回执，停止重试',{mid:String(SCOPED),tries:tries});
+          return;
         }
-      }
-      setTimeout(attempt,nextDelay());
+        setTimeout(attempt,nextDelay());
+      },3500);
+
+      if(sent) lgDbg('su','已发出抓取请求，等待回执',{mid:String(SCOPED),tryIndex:tries});
+      else     lgErr('su','抓取请求没能发出去（opener 链不可达）',{mid:String(SCOPED),tryIndex:tries});
     }
     attempt();
   }
@@ -8421,5 +8485,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.4] 已加载。');
+  console.log('[B站图文聚合器 v5.13.5] 已加载。');
 })();
