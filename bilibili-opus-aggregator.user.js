@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.7
+// @version      5.13.8
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,26 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.8 【套娃第 2 层终于打通 —— 三个真 bug 一起修】
+//              用户现场：从 UP 空间进「图文」（第1层 A），在 A 的卡片上再点「图文」（第2层 B），
+//                B 能打开但一直 0 条、不加载。
+//              真机三层复刻（H→A→B 可控宿主）逐个实测，定位到三个独立缺陷：
+//              ①【sendHost 沿链广播，导致中间层收不到】
+//                旧实现把请求同时发给 A 和 H。H 直接用 e.source 回复 B，完全绕过 A。
+//                结果 A 的 __RELAY_SUBS 永远是空，回执无法逐层传回。
+//                修：sendHost 只发给**直接 opener**，由 opener 逐层转发。
+//              ②【isAncestor 不认自己开出去的子窗口】
+//                A 的 hostChain() 只有 [H]，B 不在链上 → A 收到 B 的请求时被 isAncestor 拒绝，
+//                消息在 relay 之前就丢了（实测 A 完全无 relay 日志）。
+//                修：新增 isMyChild(src)，两路判定 ——
+//                  · 显式登记表 _MY_CHILDREN（openAuthorAgg/openDlcView 里 rememberChild 记）
+//                  · **反查 src.opener === window**（关键，不依赖登记是否走到）
+//              ③【HOST_WARMUP_DONE 被无关消息一次用光】
+//                旧代码无条件把该标记置 true，之后链即使可读也不再放行，
+//                初始化期一条无关消息就能把后续真数据全拒掉。
+//                修：只在 chain 确实为空时放行，给 3 次机会（HOST_WARMUP_TRIES）。
+//              实测（真机三层）：A 卡片 1 张、B 卡片 1 张、H 收到 mid=222 且 fwd=true。
+//              另：v5.13.7 的「打开前自检」保留 —— 自检通过才开，通过后现在真的能用。
 // @changelog    v5.13.7 【按用户要求：不再抢救套娃，改为「打开前自检，不合格就封路」】
 //              用户原话：「做一个判断在跳转前先确定自己的位置，跳转后能不能工作，
 //                不能工作弹出弹窗告诉用户，直接把这条路封死，而不是去解决他。」
@@ -2236,7 +2256,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.7</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.8</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2547,7 +2567,8 @@ body.locked{overflow:hidden!important}
      保证任何时序下都不会自我锁死。 */
   var HOST=null;                       // 兼容旧名字：懒取（见 hostChain()）
   var HOST_ORIGIN=OPENER_ORIGIN;
-  var HOST_WARMUP_DONE=false;          // v5.12.9：链不可读时的单次放行标记
+  /* v5.13.8：链不可读时的放行计数（原为单次布尔，实测会被无关消息一次用光） */
+  var HOST_WARMUP_TRIES=0;
 
   /* 实时求 opener 链：opener → opener.opener → …（最多 5 级，防环/防异常） */
   function hostChain(){
@@ -2565,29 +2586,72 @@ body.locked{overflow:hidden!important}
     Object.defineProperty(window,'__HOST_CHAIN_GETTER__',{value:hostChain,configurable:true});
   }catch(e){}
 
-  /* 统一出口：内层一切「发给 B站页面」的请求都走这里。
-     沿链逐级发送（同一份消息），任何一个祖先处理即可；返回是否至少发出去一份。 */
+  /* ===== v5.13.8 【关键修复】只发给**直接 opener**，不沿链广播 =====
+     实测三层套娃（B→A→H）失败的真根因：
+       旧实现把请求沿整条链广播（A 和 H 都收到），H 直接用 e.source 回复 B，
+       完全绕过了 A。结果：
+         · A 的 __RELAY_SUBS 永远是空的（它从没收到过 B 的请求）；
+         · H 的回推若走「A 转发给子窗口」这条路，A 无子窗口记录 → 断链；
+         · B 只收到 H 的直推，而 H 的 e.source 是 B 本身，看起来能用，
+           但一旦 H 那边因为 isOurAgg 认不出 B（多层窗口引用拿不到）就彻底断。
+     新实现：**只发给 opener**，由 opener 逐层向上转发（内层的 RELAY_TYPES 正是为此设计）。
+       这样每一层都能在 __RELAY_SUBS 里记下"谁向我要过"，回执就能原路逐层传回。
+     安全性不变：仍然只发给我们自己的 opener 链（不广播到任意窗口）。 */
   function sendHost(msg){
-    var chain=hostChain(), sent=false, i;
-    for(i=0;i<chain.length;i++){
-      try{ chain[i].postMessage(msg,'*'); sent=true; }
-      catch(e){ /* 单个祖先不可达（已关闭/被拦）不影响其它级 */ }
+    var op=null;
+    try{ op=window.opener; }catch(e){ op=null; }
+    if(!op){
+      lgErr('host','向 B站页面发送消息失败（opener 不可用）',{type:String(msg&&msg.type||'')});
+      return false;
     }
-    if(!sent){
-      /* 再试一次直取 opener（链可能因跨域读 .opener 抛错而提前截断） */
-      try{
-        var op=window.opener;
-        if(op){ op.postMessage(msg,'*'); sent=true; }
-      }catch(e){}
+    try{
+      op.postMessage(msg,'*');
+      return true;
+    }catch(e){
+      /* 万一 opener 不可达，再退化为沿链试一遍（老浏览器兼容） */
+      var chain=hostChain(), sent=false;
+      for(var i=0;i<chain.length;i++){
+        try{ chain[i].postMessage(msg,'*'); sent=true; }catch(e2){}
+      }
+      if(!sent) lgErr('host','向 B站页面发送消息失败（opener 链不可达）',{type:String(msg&&msg.type||'')});
+      return sent;
     }
-    if(!sent) lgErr('host','向 B站页面发送消息失败（opener 不可用）',{type:String(msg&&msg.type||'')});
-    return sent;
   }
   /* 这个窗口是不是「我的祖先链上的一员」—— 接收侧用它放宽校验。
      v5.12.6：链为空时退化为「接受 opener 本身」，避免开机瞬间把真数据全拒掉；
      若连 opener 都取不到，则接受同源消息（来源已被浏览器限定在本页的打开者链上）。 */
+  /* v5.13.8：本页开出去的子窗口（relay 需要认出它们） */
+  var _MY_CHILDREN=[];
+  function rememberChild(w){
+    if(!w)return;
+    for(var i=0;i<_MY_CHILDREN.length;i++){ if(_MY_CHILDREN[i]===w)return; }
+    _MY_CHILDREN.push(w);
+    if(_MY_CHILDREN.length>20)_MY_CHILDREN.shift();
+  }
+  function isMyChild(src){
+    if(!src)return false;
+    /* ① 先查显式登记表（openAuthorAgg/openDlcView 里 rememberChild 记的） */
+    for(var i=0;i<_MY_CHILDREN.length;i++){
+      var w=_MY_CHILDREN[i];
+      var alive=false;
+      try{ alive=!!(w&&!w.closed); }catch(e){ alive=false; }
+      if(!alive){ _MY_CHILDREN.splice(i,1); i--; continue; }
+      if(w===src)return true;
+    }
+    /* ② v5.13.8 关键：**反查 src 的 opener 是不是我**。
+       实测发现 rememberChild 不一定被走到（例如窗口由其它路径创建、或页面重载后登记表丢失），
+       而浏览器保证 src.opener 指向真正的打开者。读不到（跨域/已关闭）就当不是，不误判。 */
+    try{
+      if(src.opener && src.opener===window)return true;
+    }catch(e){}
+    return false;
+  }
   function isAncestor(src){
     if(!src||src===window)return false;
+    /* v5.13.8：**我自己开出去的子窗口**也要认。
+       套娃场景：B 的请求只发给 opener(A)，A 必须认得出"这是 B 发来的"才能转发；
+       而 A 的 hostChain() 只有 [H]，B 根本不在链上 → 旧代码直接丢弃 → 断链。 */
+    if(isMyChild(src))return true;
     var chain=hostChain();
     for(var i=0;i<chain.length;i++){ if(chain[i]===src)return true; }
     try{ if(window.opener&&window.opener===src)return true; }catch(e){}
@@ -2598,9 +2662,21 @@ body.locked{overflow:hidden!important}
        现在：只有「链上成员」或「opener 本身」可信。
        若 opener 因跨域不可读导致链为空，则**允许一次**（用 __warmup 标记），
        让首屏数据能进来；之后必须能对上链，避免长期敞开。 */
-    if(!HOST_WARMUP_DONE){
-      HOST_WARMUP_DONE=true;
-      lgDbg('host','opener 链暂不可读，放行首条消息以完成握手');
+    /* ===== v5.13.8 【关键修复】warmup 只能在「链确实为空」时用，且不能一次用光 =====
+       实测现象：A 页面刚加载那一瞬间 window.opener 还没就绪，
+         hostChain() 返回空 → 走进 warmup 分支 → HOST_WARMUP_DONE 被永久置 true。
+       之后真正的数据到达时，链已经可读了（[H]），但代码先检查 warmup...
+       而 warmup 已被消耗，且这条消息的来源确实在链上——所以不该走到这里。
+       真正的问题是：**warmup 被一条无关消息消耗掉了**，之后如果链仍然读不到
+       （多层套娃里 B 的链只有 A，而数据从 H 转来时要经过 A→B），就全被拒。
+
+       新逻辑：
+         · 只有 chain 为空（真的读不到 opener）才考虑放行；
+         · 放行次数给 3 次而不是 1 次 —— 初始化期可能有多条握手消息；
+         · 一旦链可读，warmup 立刻作废，不再放行任何来源。 */
+    if(chain.length===0 && HOST_WARMUP_TRIES<3){
+      HOST_WARMUP_TRIES++;
+      lgDbg('host','opener 链暂不可读，放行消息以完成握手（第 '+HOST_WARMUP_TRIES+' 次）');
       return true;
     }
     return false;
@@ -4560,7 +4636,7 @@ body.locked{overflow:hidden!important}
     var chk=selfCheckCanOpenChild();
     if(!chk.ok){ blockDialog(chk.msg); return; }
     var wn='biliAggAuthor_'+mid,pre=null;
-    try{pre=window.open('',wn);}catch(e){}
+    try{ pre=window.open('',wn); if(pre)rememberChild(pre); }catch(e){}
     try{
       sendHost({type:'biliAggOpenAuthor',mid:mid,name:an||'',winName:pre?wn:''});
       setStatus('正在新标签页打开 '+(an||'该UP')+' 的全部历史图文…');
@@ -4622,7 +4698,7 @@ body.locked{overflow:hidden!important}
     var chk2=selfCheckCanOpenChild();
     if(!chk2.ok){ blockDialog(chk2.msg); return; }
     var wn='biliAggDlc_'+actId+'_'+lotteryId,pre=null;
-    try{pre=window.open('',wn);}catch(e){}
+    try{ pre=window.open('',wn); if(pre)rememberChild(pre); }catch(e){}
     try{
       sendHost({type:'biliAggOpenDlc',actId:actId,lotteryId:lotteryId,winName:pre?wn:''});
       setStatus('正在打开收藏集（图片+视频）…');
@@ -8647,5 +8723,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.7] 已加载。');
+  console.log('[B站图文聚合器 v5.13.8] 已加载。');
 })();
