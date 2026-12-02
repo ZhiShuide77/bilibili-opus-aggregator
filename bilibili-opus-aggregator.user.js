@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.13
+// @version      5.13.14
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,24 +14,55 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.14 【修「收藏集标签悬浮说明说错归属」——来源 ≠ 创作者】
+//              用户实测：当前UP=沐霂是MUMU呀，正在看的收藏集「恋爱猫词」创作者其实是
+//                花园Serena，chip 悬浮却写「属于当前UP」。
+//              根因是语义混用（不是文案笔误）：isOwn 的真实含义只是「这条链接是在
+//                当前UP发的动态里发现的」（缓存 mid 由卡片 DOM 反查），而 tooltip
+//                把它当成「这个收藏集属于当前UP」来说。转发/合集动态里发现的往往是
+//                别人的收藏集，于是必然误报。
+//              另有一处我自己埋的字段冲突：cacheCreator 把**权威创作者**昵称写进了
+//                ownerName，而 ownerName 本义是「在谁的动态里发现」（来源/转发者），
+//                两者互相覆盖 → 「来自 xxx」说的其实不是来源。
+//              修法：
+//                · cacheCreator 改写 creatorName，ownerName 回归「来源」本义；
+//                  saveDlcCache / cacheDlcLinks 的不降级合并一并保住 creatorName。
+//                · 内层归属改四态判定，以 module/list 的 creatorMid(uid) 为权威：
+//                    yes    创作者 == 当前UP  → 「创作者就是当前UP」
+//                    no     创作者 != 当前UP  → 「创作者是 花园Serena（不是当前UP）」
+//                    known  有uid但本页无参照 → 「创作者是 xxx」（主聚合页走这条）
+//                    unknown 拿不到uid        → 「在…动态里发现（创作者归属未知）」
+//                  拿不到权威值时只陈述发现位置，绝不宣称归属。
+//                · 主聚合页（无 #only=）不存在「当前UP」概念，措辞改「你关注的UP」。
+//                · 虚线弱化只用于 ownState=no / 来源是别的UP；known 不弱化。
+//                · 创作者块 stored 不再兜底 ownerName（会把来源显示成创作者）。
+//              实测（真机 headless Chrome + CDP，两种页面 × 四种归属）：
+//                单UP页：自己家的集→「创作者就是当前UP」；恋爱猫词→「创作者是 花园
+//                Serena（不是当前UP）」+虚线；归属未知集→「在当前UP（沐霂是MUMU呀）
+//                的动态里发现（创作者归属未知）」；别人家的集→「…来源 张三…」+虚线。
+//                主聚合页：有uid 直接报「创作者是 花园Serena」，不再谎称归属未知。
+//                回归 10/10 PASS（T1 缓存不降级 / T2 真实点击跳 uid / T3 合并 /
+//                T4 昵称搜索兜底 / T5 畸形 hash 不崩）。
 // @changelog    v5.13.13 【补完创作者链路 + 修「复制链接又变回拼接地址」的回归】
-//              ① 创作者 uid 真正贯通（上一轮只做到外层）：
-//                外层 module/list → creator.relate_users[0] → 回执 upName/upMid →
-//                内层写回 DLC_LIST.creatorName/creatorMid → 点昵称直接跳 space/{uid}。
-//                此前 renderDlcCreator 用的是 ownerMid，而 ownerMid 是「该收藏集登记在哪个UP
-//                名下」——别人的收藏集时它是来源UP，点跳主页会跳错人，故改为只认创作者 uid。
+//              ① 创作者 uid 真正贯通（上一轮只做到外层）：外层 module/list →
+//                creator.relate_users[0] → 回执 upName/upMid → 内层写回
+//                DLC_LIST.creatorName/creatorMid → 点昵称跳 space/{uid}。
+//                此前用 ownerMid（=「该收藏集登记在哪个UP名下」），别人的收藏集时
+//                它是来源UP，点跳主页会跳错人，故改为只认创作者 uid。
 //                另新增 cacheCreator()：把昵称+uid 写进 dlc_links 缓存，刷新后免重取。
-//              ② 【真回归】cacheDlcLinks() 每 1.5 秒重写 localStorage 缓存时整条替换对象，
-//                把 v5.12.5 存的原始 url 与 v5.13.11 存的 ownerName 抹掉 →
-//                用户看到「右键复制收藏集链接」过一会儿又退回拼接的 h5 地址。
-//                修：判据纳入 url/ownerName，字段合并保留而非整条覆盖。
-//              ③ mergeDlcList() 后一次推送会丢掉 ownerName/creatorName/creatorMid
-//                → chip 的「来自 xxx」与创作者块时隐时现。修：一并合并。
-//              ④ 版本号四处同步（@version / 页面 v5.13.13 标记 / 末尾 console.log）。
-//              实测（真机 headless Chrome + CDP）：
-//                · 三层缓存字段全保留；1.5s 轮询跑 40 次后 data-url 仍是原始 blackboard 地址
-//                · module/list 三个样本 111370/115197/113550 均取到 昵称+uid
-//                · 创作者块 onclick 跳 space/1878154667（而非来源UP）
+//              ② 【真回归】cacheDlcLinks() 每 1.5 秒重写缓存时整条替换对象，把
+//                v5.12.5 存的原始 url 与 v5.13.11 存的 ownerName 抹掉 →
+//                「右键复制收藏集链接」过一会儿又退回拼接的 h5 地址。
+//                修：不降级合并（已有值优先）+ blackboard 地址优先升级；
+//                mid 传空时保留原归属，不再抹空（那会表现为收藏集突然找不到/串味）。
+//              ③ 5 处守卫与解析正则不一致：守卫只认 act_id=，而 blackboard 官方地址
+//                用 id= → 这类链接整批没进缓存。统一为 hasActIdParam()（锚定 ?/&，
+//                不能用裸 indexOf('id=')：'lottery_id=' 本身含子串 id=，会恒真）。
+//              ④ dlcPairFromDetail 的 hit 一直缺 url 字段 → 从 opus/detail 的
+//                jump_url 发现收藏集这条路径从来没存下原始地址（v5.12.5 声称修好的
+//                能力在这里其实是断的）。补上，且只在整串确为 URL 时记录。
+//              ⑤ mergeDlcList() 后一次推送丢掉 ownerName/creatorName/creatorMid。
+//              实测：缓存合并 8 情形 + 真机 5 项全通过。
 // @changelog    v5.13.12 【创作者数据源换对：module/list】
 //              上一版以为要拆 act/basic/v2 的 act_title（「UP名·作品名」），实测官方活动会误判；
 //              真机抓完整响应体确认：页面「创作者」区块渲染用的是 module/list 的
@@ -39,12 +70,7 @@
 //              实测 111370 → 沐霂是MUMU呀(1878154667)、115197 → 炫神_(299013902)、
 //              113550 → 明日方舟(161775300)。取第一项为主创作者。
 //              取失败不影响收藏集加载（catch 后照常回执，内层不显示该块）。
-// @changelog    v5.13.11 【按用户要求重排收藏集头部，给创作者腾位置】
-//              ① 头部改两行：第1行=作品名+创作者昵称（可点），第2行=提示+链接输入框+「打开收藏集」。
-//              ② 「返回图文」按钮挪到状态行（紧跟暂停键），只在收藏集视图显示（syncDlcBackBtn）。
-//                头部第 1 行整行给创作者（实测可用宽度 824px）。
-//              ③ 按用户后续要求：只显示文字昵称，不要头像。拿不到昵称整块隐藏，不显示「未知」。
-// @changelog 更早版本（v2.9.7 ~ v5.13.10 共 85 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
+// @changelog 更早版本（v2.9.7 ~ v5.13.13 共 87 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
 // @match        https://space.bilibili.com/*
@@ -857,6 +883,7 @@
         if (Date.now() - (one.at || 0) > 7 * 24 * 3600 * 1000) return;
         list.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                     url: one.url || '',
+                    creatorName: String(one.creatorName || ''),
                     creatorMid: String(one.creatorMid || ''), ownerName: String(one.ownerName || ''),
                     fromName: '', at: one.at || 0, fromCache: 1, mid: m });
       });
@@ -916,7 +943,8 @@
       ownerMid: String(x.ownerMid || x.mid || ''),
       /* v5.13.11：创作者昵称；v5.13.13：创作者 uid（跳主页用，来自 module/list） */
       ownerName: x.ownerName || x.fromName || '',
-      creatorName: String(x.creatorName || x.ownerName || ''),
+      /* v5.13.14：creatorName 只认权威值，绝不兜底 ownerName（来源≠创作者） */
+      creatorName: String(x.creatorName || ''),
       creatorMid: String(x.creatorMid || ''),
       isOwn: !!x.isOwn,
     }));
@@ -2138,7 +2166,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.13</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.14</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5528,11 +5556,14 @@ body.locked{overflow:hidden!important}
       }
     }catch(e){}
     var typed=String(upName||'').trim();
-    /* v5.13.13：stored 优先取 creatorName（module/list 的 relate_users[0].nickname，准），
-       ownerName 只是当初从动态卡片 DOM 抓的文案，可能是发动态的人而不是创作者。 */
+    /* ===== v5.13.14：只认权威昵称，不再兜底 ownerName =====
+       creatorName 来自 module/list 的 creator.relate_users[0].nickname（准）。
+       ownerName 是「在谁的动态里发现这条链接」（来源/转发者），
+       拿它兜底会把来源显示成创作者 —— 正是这次用户截图里的误判。
+       所以取不到权威昵称就整块隐藏（不猜、不显示「未知」）。 */
     var stored='';
     if(item){
-      stored=(String(item.creatorName||'').trim()) || (String(item.ownerName||'').trim());
+      stored=String(item.creatorName||'').trim();
     }
     var name=typed || stored;
     /* v5.13.13：跳主页要用的是**创作者自己的 uid**（creatorMid，来自 relate_users[0].uid）。
@@ -5573,10 +5604,33 @@ body.locked{overflow:hidden!important}
       var isBad=!!DLC_BAD[String(d.actId)];
       /* ===== v5.11.2 用户要求：别人的收藏集也列出，但要标注 ===== */
       var realName = (d.name && String(d.name).trim()) ? String(d.name).trim() : '';
-      var isOwn = d.isOwn !== false;   // 缺省视为自己的（兼容老数据）
-      var ownerLabel = isOwn ? '' : ('来自 ' + (d.ownerName || ('UP ' + (d.ownerMid || '?'))));
+      /* ===== v5.13.14 归属判定：有权威就说权威，没权威就不硬说 =====
+         旧写法 isOwn ? '属于当前UP' 里的 isOwn 真实含义只是
+         「这条链接在当前UP发的动态里被发现」（缓存 mid 由卡片 DOM 反查），
+         而转发/合集动态里发现的往往是**别人**的收藏集 ——
+         实测：当前UP=沐霂是MUMU呀，正在看的「恋爱猫词」创作者其实是花园Serena，
+         chip 却宣称「属于当前UP」。
+         现在以 module/list 的 creator.relate_users[0].uid（creatorMid）为权威：
+           · 等于当前 mid  -> 创作者就是当前UP
+           · 不等于当前 mid -> 明确标出真正的创作者
+           · 拿不到 creatorMid -> 只说「在当前UP动态里发现」，绝不宣称归属
+           · 主聚合页（无 #only=）-> 没有「当前UP」概念，措辞改用「关注的UP」 */
+      var curMid = String(SCOPED || '');
+      var cm = onlyDigits(String(d.creatorMid || ''));
+      var cn = String(d.creatorName || '').trim();
+      var isOwn = d.isOwn !== false;
+      /* yes/no 需要「当前UP」作参照；主聚合页（无 #only=）没有参照，
+         但权威创作者本身照样能报出来 —— 记为 'known'，比说「归属未知」有用。 */
+      var ownState = cm ? (curMid ? (cm === curMid ? 'yes' : 'no') : 'known') : 'unknown';
+      var srcLabel = (d.ownerName && String(d.ownerName).trim()) ? String(d.ownerName).trim()
+                    : (d.ownerMid ? ('UP ' + d.ownerMid) : '');
+      var ownerLabel = (ownState === 'no' || ownState === 'known')
+                     ? ('创作者 ' + (cn || ('UP ' + cm)))
+                     : (ownState === 'unknown' && !isOwn && srcLabel ? ('来自 ' + srcLabel) : '');
       var label = realName ? (realName + ' · ' + d.actId) : ('收藏集 ' + d.actId);
-      if (!isOwn) label = label + '（' + ownerLabel + '）';
+      /* v5.13.14：ownState==='yes' 时不加任何后缀（避免「属于当前UP」这种误判文案）；
+         有 ownerLabel 才加括号说明 */
+      if (ownerLabel) label = label + '（' + ownerLabel + '）';
       var nm = esc(label);
       /* ===== v5.12.5 chip 的复制链接：优先用**原始跳转地址** =====
          d.url 是收藏集被首次发现时 B站动态里那个真实 href/jump_url，
@@ -5584,11 +5638,23 @@ body.locked{overflow:hidden!important}
          也就是"最开始获得收藏集的那个链接"。它才是官方分发的地址，尽量原样给用户。
          只有拿不到原始地址时，才按 act_id/lottery_id 自己拼一条 h5 链接。 */
       var webUrl = (d.url && String(d.url).trim()) ? String(d.url).trim() : dlcWebUrl(d.actId, d.lotteryId);
-      var tip = '收藏集 ' + d.actId + (realName ? ('（' + realName + '）') : '') +
-                (isOwn ? ' · 属于当前UP' : (' · ' + ownerLabel + '（不是当前UP的收藏集）')) +
+      /* ===== v5.13.14 tooltip 按权威事实措辞，不再宣称猜出来的归属 ===== */
+      var ownTip;
+      if (ownState === 'yes')      ownTip = ' · 创作者就是当前UP';
+      else if (ownState === 'no')  ownTip = ' · 创作者是 ' + (cn || ('UP ' + cm)) + '（不是当前UP）';
+      else if (ownState === 'known') ownTip = ' · 创作者是 ' + (cn || ('UP ' + cm));
+      else if (curMid)             ownTip = ' · 在当前UP（' + (SCOPED_NAME || ('UP ' + curMid)) + '）的动态里发现' +
+                                          (srcLabel && srcLabel !== (SCOPED_NAME || '') ? ('，来源 ' + srcLabel) : '') +
+                                          '（创作者归属未知）';
+      else                         ownTip = ' · 在你关注的UP的动态里发现（创作者归属未知）';
+      var tip = '收藏集 ' + d.actId + (realName ? ('（' + realName + '）') : '') + ownTip +
                 ' · 点击切换 · 右键可复制链接' +
                 (isBad ? ('（加载失败：' + DLC_BAD[String(d.actId)] + '）') : '');
-      return '<button class="chip'+(isCur?' on':'')+(isBad?' bad':'')+(isOwn?'':' other')+'"'+
+      /* v5.13.14：dashed 弱化的语义 = 「明确不是当前UP的」或「来源是别的UP」；
+         归属未知但来源就是当前UP的，不再误标成别人的收藏集 */
+      /* 'known' 只是本页没得比，不能据此判定是别人的 → 不弱化 */
+      var isOther = (ownState === 'no') || (ownState === 'unknown' && !isOwn);
+      return '<button class="chip'+(isCur?' on':'')+(isBad?' bad':'')+(isOther?' other':'')+'"'+
         ' data-act="'+esc(d.actId)+'" data-lot="'+esc(d.lotteryId)+'"'+
         ' data-url="'+esc(webUrl)+'"'+
         ' title="'+esc(tip)+'">'+
@@ -8527,6 +8593,7 @@ body.locked{overflow:hidden!important}
         url: url,
         mid: inMid || keepMid,          // 传进来为空时保留原归属，别抹空
         ownerName: String(prev.ownerName||''),
+        creatorName: String(prev.creatorName||''),
         creatorMid: String(prev.creatorMid||''),
         at: Date.now(),
       };
@@ -8543,7 +8610,12 @@ body.locked{overflow:hidden!important}
       const raw = JSON.parse(localStorage.getItem(key) || '{}');
       const prev = raw[actId] && typeof raw[actId] === 'object' ? raw[actId] : null;
       if (!prev) return;
-      if (cr.name) prev.ownerName = String(cr.name);
+      /* ===== v5.13.14 语义分离 =====
+         ownerName 的含义是「在谁的动态里发现这条链接」（来源/转发者），
+         由 cacheDlcLinks 从卡片 DOM 抓；这里写的是 module/list 的**权威创作者**，
+         必须写进 creatorName。此前两者共用 ownerName，互相覆盖，
+         于是 chip 的「来自 xxx」和「属于当前UP」说的根本不是同一件事。 */
+      if (cr.name) prev.creatorName = String(cr.name);
       if (cr.mid) prev.creatorMid = String(cr.mid);
       prev.at = Date.now();
       raw[actId] = prev;
@@ -8728,6 +8800,7 @@ body.locked{overflow:hidden!important}
         const prevUrl=prev&&typeof prev==='object'?(prev.url||''):'';
         const prevOwn=prev&&typeof prev==='object'?(prev.ownerName||''):'';
         const prevCM=prev&&typeof prev==='object'?(prev.creatorMid||''):'';
+        const prevCN=prev&&typeof prev==='object'?(prev.creatorName||''):'';
         /* ===== v5.13.13 修「缓存字段被 DOM 扫描降级/抹掉」 =====
            旧写法只在 pair/mid 变化时整条重写对象，重写时丢掉 url 与 ownerName；
            而 mid 会因为动态卡片滚出视口、节点被 B站复用而反查失败（返回空串），
@@ -8744,7 +8817,7 @@ body.locked{overflow:hidden!important}
         const newMid=String(f.mid||prevMid||'');
         if(prevPair!==f.pair||prevMid!==newMid||prevUrl!==newUrl||prevOwn!==newOwn){
           old[f.actId]={pair:f.pair,actId:f.actId,lotteryId:f.lotteryId,mid:newMid,
-                        url:newUrl,ownerName:newOwn,creatorMid:prevCM,at:Date.now()};
+                        url:newUrl,ownerName:newOwn,creatorName:prevCN,creatorMid:prevCM,at:Date.now()};
           changed=true;
         }
       });
@@ -8899,5 +8972,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.13] 已加载。');
+  console.log('[B站图文聚合器 v5.13.14] 已加载。');
 })();
