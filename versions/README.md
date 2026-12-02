@@ -39,3 +39,4 @@ cp versions/B站图文聚合器-v5.12.6.user.js bilibili-opus-aggregator.user.js
 | v5.13.13 | 补完创作者 uid 链路（点昵称跳本人主页，不再错跳来源UP）；修 5 处守卫与正则不一致导致 blackboard 原始地址整批没进缓存；缓存改为「不降级合并 + blackboard 优先升级」；补 `dlcPairFromDetail` 一直缺失的 `url` 字段。真机 CDP 验证 5 项 + 缓存合并 8 情形全通过 |
 | v5.13.14 | 修收藏集标签悬浮说明说错归属（来源≠创作者）：isOwn 被当成归属宣称，改以 module/list 的 creatorMid 为权威四态判定；cacheCreator 不再污染 ownerName；主聚合页措辞改「你关注的UP」 |
 | v5.13.15 | 收藏集视频支持 ↑↓ 切换（图标，视频内外各一套）；全屏改由容器 #dlvvidwrap 承载，切换不再掉全屏；修控件每次重建导致掉全屏、上下按钮重叠 4px；顺手修 dlcDownload/openComments 读已删除的 HOST_CHAIN 导致 ReferenceError |
+| v5.13.16 | 修「无法进入全屏播放」：用户点的是 video 原生控制条全屏键，脱离用户手势被浏览器拒绝 → 用 controlslist=nofullscreen 去掉原生键 + 原型级同步重定向到容器 #dlvvidwrap；切换图标改成左右 ‹ ›（与图片查看器一致），顺带消除上下按钮重叠；全屏失败改为状态栏可见提示 |

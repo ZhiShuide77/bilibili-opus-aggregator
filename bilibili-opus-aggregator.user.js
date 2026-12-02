@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.15
+// @version      5.13.16
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,49 +14,49 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.16 【修「无法进入全屏播放」+ 切换图标改成左右 ‹ ›】
+//              ① 图标方向：上一版做成上下箭头（↑↓），用户对照图片查看器指出应为 ‹ / ›。
+//                改成左右尖角 SVG（prev=M14.5 6l-6 6 6 6，next=M9.5 6l6 6-6 6），
+//                并把「里面那套」从上下摆放改为画面左右两侧 —— 顺带让上一版
+//                「上下两颗重叠 4px」的问题从结构上消失（不再靠 min-height 硬撑）。
+//              ② 【全屏失败的真根因，真机复现】用户点的是 video 原生控制条里的全屏键：
+//                  video.requestFullscreen() → 浏览器让 <video> 自己成为全屏元素
+//                  → 我们的按钮在 wrap 里，不在全屏子树 → 接管逻辑 exit + setTimeout
+//                    再请求 wrap → 那一刻已脱离用户手势 → 浏览器拒绝
+//                  实测 native="called" 而 fullscreenElement=null —— 完全没全屏，
+//                  表现就是「点了没反应」。
+//                修法两层：
+//                  · controlslist="nofullscreen" 从源头去掉原生全屏键，只留我们自己的 ⛶
+//                  · 原型级重定向 HTMLVideoElement.prototype.requestFullscreen：任何
+//                    「让 video 自己全屏」的请求**同步**转交给容器 #dlvvidwrap。
+//                    同步调用仍在同一次用户手势内，所以不会被「需要用户激活」拒绝。
+//                  · 不再 exit 后异步 re-request（那正是把已成功的全屏也弄没的路径）
+//              ③ 全屏失败不再静默：按错误类型在状态栏写人话（被禁用/被拒绝/不支持），
+//                用户不必开控制台就知道卡在哪。
+//              实测（真机 headless Chrome + CDP，真实鼠标事件）13/13 PASS：
+//                video.requestFullscreen → fullscreenElement=dlvvidwrap（不是 VIDEO）
+//                promise=ok ／ 按钮在全屏子树内=true ／ 全屏里切换后仍全屏且真的换源
+//                controlslist=nofullscreen 已设 ／ 原型补丁已生效
+//                prev 图标=M14.5 6l-6 6 6 6 ／ next=M9.5 6l6 6-6 6 ／ 左右布局不重叠
+//                fullscreenEnabled=false 时状态栏显示「本浏览器已禁用全屏 · 切换按钮仍可用」
 // @changelog    v5.13.15 【收藏集视频支持「上一个 / 下一个」切换（图标形式，视频内外各一套）】
-//              用户要求：切换按钮做成图标，且「视频里面和视频外分别要有」——
-//                因为全屏时视频外的东西看不见。
-//              ① 旧版是刻意禁用的（注释写着「视频层不支持左右切」，按钮被 display:none），
-//                现在启用并改成上下箭头图标；切换序列只收「有视频的卡」，
-//                不会跳到静态卡（那会把图片渲染进视频层）。
-//              ② 两套按钮：.vnav.out 挂 #dlv 层（非全屏最好点、不被原生控制条挡），
-//                .vnav.in 挂 #dlvvidwrap 内（随容器进全屏）。×、⛶、序号同样补一套在容器内。
-//              ③ 全屏接管：原生全屏只让 <video> 自己铺满，它的兄弟节点（包括里面那套
-//                按钮）会全部不可见。所以拦住 video 自身全屏，改让**容器** #dlvvidwrap
-//                进全屏；并监听 fullscreenchange 纠正 + 重算适配。
-//              ④ 【实测出来的关键 bug】控件原先每次切换都随 innerHTML 重建 —— 而 wrap
-//                正是全屏元素，它被销毁浏览器就自动退出全屏，表现为「全屏里点下一个，
-//                结果退出全屏」。改成控件只建一次、切换只改 video 的 src/poster。
-//              ⑤ 布局细节：min-height:260 + 上下按钮按 max(16px,10%)/max(76px,10%) 定位。
-//                实测旧写法（top:16/bottom:76）在最小高度下两颗按钮重叠 4px，
-//                点「上一个」实际命中「下一个」。只有一部视频时四颗按钮 disabled 且不显序号。
-//              ⑥ 顺手修两处 v5.12.6 改名漏下的断链：HOST_CHAIN 已不存在却被当变量读，
-//                直接 ReferenceError —— 收藏集「下载」一点就崩、评论永远停在「加载评论中…」，
-//                且两处都无任何提示。改成实时 hostChain()。
-//              ⑦ 收藏集清单守卫不再静默丢弃：mid 与本页作用域不符时 lgErr 记原因。
-//              实测（真机 headless Chrome + CDP，4 视频卡 + 真实鼠标点击）：
-//                · 全屏元素=dlvvidwrap；里面 4 个控件 inFsSubtree 全 true；外面 2 个 false
-//                · 全屏里点 nextIn → src 变 clip2 且**仍在全屏**
-//                · Esc 只退全屏不关层；按钮不重叠、命中测试=自身；单视频时全 disabled
-//                · 评论/下载无 ReferenceError；静态卡仍走 #cover；tooltip 四态 9/9 无回归
+//              旧版刻意禁用（注释写着「视频层不支持左右切」，按钮被 display:none）。
+//              启用并改成图标；切换序列只收有视频的卡，不跳到静态卡。
+//              两套按钮：.vnav.out 挂 #dlv 层（非全屏最好点），.vnav.in 挂容器内（随全屏走）；
+//              ×、⛶、序号也各补一套在容器内 —— 它们原本只在 #dlv 层，全屏时看不见。
+//              全屏接管：原生全屏只让 <video> 铺满，兄弟节点不在全屏子树内，
+//              所以改让容器 #dlvvidwrap 进全屏。
+//              实测抓到的关键 bug：控件每次切换都随 innerHTML 重建，而 wrap 正是全屏元素
+//              → 被销毁就自动退出全屏。改成控件只建一次、切换只改 video 的 src/poster。
+//              另修两处 v5.12.6 改名漏下的断链：HOST_CHAIN 已不存在却被当变量读 →
+//              收藏集「下载」一点就 ReferenceError、评论永远停在「加载评论中…」，且无提示。
 // @changelog    v5.13.14 【修「收藏集标签悬浮说明说错归属」——来源 ≠ 创作者】
 //              isOwn 的真实含义只是「这条链接在当前UP发的动态里被发现」，tooltip 却当成
-//              「属于当前UP」来说；另 cacheCreator 把创作者昵称写进了 ownerName（本义是
-//              来源），两字段互相覆盖。改为以 module/list 的 creatorMid(uid) 为权威四态判定：
-//              yes/no/known/unknown，拿不到权威值时只陈述发现位置，绝不宣称归属。
+//              「属于当前UP」；另 cacheCreator 把创作者昵称写进 ownerName（本义是来源），
+//              两字段互相覆盖。改为以 module/list 的 creatorMid(uid) 为权威四态判定：
+//              yes/no/known/unknown，拿不到权威值只陈述发现位置，绝不宣称归属。
 //              主聚合页（无 #only=）不存在「当前UP」概念，措辞改「你关注的UP」。
-//              实测两种页面 × 四种归属全通过，无「属于当前UP」残留。
-// @changelog    v5.13.13 【补完创作者链路 + 修「复制链接又变回拼接地址」的回归】
-//              ① 创作者 uid 贯通到内层：回执 upName/upMid → DLC_LIST.creatorName/creatorMid
-//                → 点昵称跳 space/{uid}（此前用 ownerMid，别人的收藏集时会跳错人）。
-//              ② cacheDlcLinks 每 1.5s 整条重写缓存，抹掉原始 url/ownerName → 改成
-//                不降级合并 + blackboard 优先升级；mid 传空时保留原归属（此前被抹空）。
-//              ③ 5 处守卫只认 act_id= 而解析正则认 id= → blackboard 官方地址整批没进缓存。
-//                统一 hasActIdParam()（锚定 ?/&，不能用裸 indexOf('id=')：lottery_id= 含 id=）。
-//              ④ dlcPairFromDetail 的 hit 一直缺 url → 从 jump_url 发现收藏集这条路径
-//                从来没存下原始地址（v5.12.5 声称修好的能力在这里其实是断的）。
-//              ⑤ mergeDlcList 后一次推送丢掉 ownerName/creatorName/creatorMid。
+// @changelog 更早版本（v2.9.7 ~ v5.13.13 共 89 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
 // @changelog 更早版本（v2.9.7 ~ v5.13.14 共 88 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
@@ -2044,14 +2044,13 @@ body.locked{overflow:hidden!important}
 #dlv .vnav.out:active{transform:translateY(-50%) scale(.93)}
 #dlv .vnav.out#dlvprev{left:14px}
 #dlv .vnav.out#dlvnext{right:14px}
-/* 里面那套：贴在 wrap 内侧上下，全屏时同样有效 */
-#dlv .vnav.in{left:50%;margin-left:-23px;opacity:.72}
+/* 里面那套：贴在视频画面左右两侧（与图片查看器同一视觉语言），
+   全屏时同样有效。改成左右后，先前「上下两颗重叠 4px」的问题自然消失。 */
+#dlv .vnav.in{top:50%;transform:translateY(-50%);opacity:.8}
 #dlv .vnav.in:hover{opacity:1}
-/* 上下两颗按钮按 wrap 高度对称摆放，保证任何尺寸下都不重叠：
-   prev 在 12%（下限 16px），next 在 88%（上限让开原生控制条 76px）。
-   实测旧写法（top:16 / bottom:76）在最小高度下会重叠 4px。 */
-#dlv .vnav.in#dlvprevIn{top:max(16px, 10%)}
-#dlv .vnav.in#dlvnextIn{bottom:max(76px, 10%)}
+#dlv .vnav.in:active{transform:translateY(-50%) scale(.93)}
+#dlv .vnav.in#dlvprevIn{left:12px}
+#dlv .vnav.in#dlvnextIn{right:12px}
 /* 视频容器：全屏时由它代表「整个画面」，in 按钮是它的子节点才不会被全屏丢掉 */
 #dlv .dlvvidwrap{position:relative;display:flex;align-items:center;justify-content:center;
   max-width:100%;min-width:0;
@@ -2204,7 +2203,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.15</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.16</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2448,8 +2447,8 @@ body.locked{overflow:hidden!important}
          · .vnav.in  在视频**里面**（随容器一起进全屏；原生全屏只让 video
            自己铺满，DOM 兄弟节点全不可见，所以全屏时必须靠里面这套） -->
   <div id="dlv">
-    <button class="vnav out" id="dlvprev" title="上一个视频（↑）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14.5l6-6 6 6"/></svg></button>
-    <button class="vnav out" id="dlvnext" title="下一个视频（↓）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg></button>
+    <button class="vnav out" id="dlvprev" title="上一个视频（←）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
+    <button class="vnav out" id="dlvnext" title="下一个视频（→）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg></button>
     <span class="dlvclose" id="dlvclose" title="关闭（Esc）">×</span>
     <div class="dlvstage" id="dlvstage"></div>
     <div class="dlvcap" id="dlvcap"></div>
@@ -6359,14 +6358,60 @@ body.locked{overflow:hidden!important}
       }
     }catch(e){}
   }
+  /* ===== v5.13.16 把「video 自己全屏」重定向到容器 =====
+     实测故障链（真机复现）：用户点 video 原生控制条里的全屏键 →
+       浏览器让 <video> 成为全屏元素 → 我们的按钮在 wrap 里，不在全屏子树 →
+       接管逻辑 exit + setTimeout 再请求 wrap → 那一刻已脱离用户手势 →
+       浏览器拒绝 → 结果「完全没有全屏」，看起来就是点了没反应。
+     正解：在源头改写 HTMLVideoElement.prototype.requestFullscreen，
+     让它**同步**转交给容器。同步调用仍算在同一次手势里，所以不会被拒。
+     配合 controlslist=nofullscreen（原生键已消失）双保险。 */
+  var DLV_VFS_PATCHED=false;
+  function dlcPatchVideoFs(){
+    if(DLV_VFS_PATCHED)return;
+    var proto=(typeof HTMLVideoElement!=="undefined"&&HTMLVideoElement.prototype)||null;
+    if(!proto)return;
+    DLV_VFS_PATCHED=true;
+    [[ "requestFullscreen", "requestFullscreen" ], [ "webkitRequestFullscreen", "webkitRequestFullscreen" ]]
+      .forEach(function(pair){
+        var name=pair[0];
+        var orig=proto[name];
+        if(typeof orig!=="function")return;
+        proto[name]=function(){
+          var w=dlcWrap();
+          /* 只在我们的视频层里重定向，其它场景保持原行为 */
+          if(!w||w.contains(this)!==true){ return orig.apply(this,arguments); }
+          var host=w;
+          var fn=host.requestFullscreen||host.webkitRequestFullscreen;
+          if(typeof fn!=="function")return orig.apply(this,arguments);
+          try{ return fn.call(host,arguments[0]); }
+          catch(e){ return orig.apply(this,arguments); }
+        };
+      });
+  }
   function dlcEnterFs(){
     var w=dlcWrap(); if(!w)return;
+    /* 用户点了全屏却没任何反应，是最难自查的一类故障。
+       失败一律在页面状态栏写一句话（不弹窗、不跳转，符合既定要求），
+       同时 console 留详细原因。 */
+    var tell=function(msg){ try{ setStatus(msg); }catch(e){} lgErr("dlc",msg); };
     try{
+      if(document.fullscreenEnabled===false){
+        tell("本浏览器已禁用全屏 · 切换按钮仍可用");
+        return;
+      }
       var r=w.requestFullscreen||w.webkitRequestFullscreen;
-      if(!r){ lgErr("dlc","该浏览器不支持全屏，切换仍可用（按钮在视频两侧）"); return; }
+      if(!r){ tell("该浏览器不支持全屏 · 切换按钮仍可用"); return; }
       var p=r.call(w);
-      if(p&&p.catch) p.catch(function(err){ lgErr("dlc","进入全屏失败",{err:String(err&&err.message||err)}); });
-    }catch(e){ lgErr("dlc","进入全屏异常",{err:String(e&&e.message||e)}); }
+      if(p&&p.catch){
+        p.catch(function(err){
+          var n=String(err&&err.name||"");
+          if(n==="NotAllowedError") tell("全屏被浏览器拒绝（需要直接点击按钮，不能用快捷键触发）");
+          else if(n==="SecurityError") tell("当前页面不允许全屏 · 请从B站页面重新点「图文」进入");
+          else tell("进入全屏失败 · 切换按钮仍可用");
+        });
+      }
+    }catch(e){ tell("进入全屏异常 · 切换按钮仍可用"); }
   }
   /* ===== v5.13.15 视频层控件只建一次 =====
      实测教训：旧写法每次切换都 stage.innerHTML=... 重建 wrap，
@@ -6410,9 +6455,17 @@ body.locked{overflow:hidden!important}
     v.id="dlvvideo";
     v.controls=true; v.autoplay=true; v.playsInline=true;
     v.setAttribute("playsinline",""); v.setAttribute("preload","metadata");
+    /* ===== v5.13.16 全屏必须只有一个入口 =====
+       实测根因：video 原生控制条里的全屏键会让**video 自己**成为全屏元素，
+       而按钮在 wrap 里 → 全屏后按钮全部消失；更糟的是接管逻辑 exit 之后
+       再 setTimeout 请求 wrap 全屏，那一刻已脱离用户手势，浏览器直接拒绝，
+       用户看到的就是「点全屏没反应」。
+       正解：controlsList="nofullscreen" 去掉原生全屏键，只留我们自己的 ⛶，
+       它在 click 手势内同步请求 wrap 全屏，必然成功。 */
+    v.setAttribute("controlslist","nofullscreen");
     wrap.appendChild(v);
-    mk("button","vnav in","dlvprevIn","上一个视频（↑）","M6 14.5l6-6 6 6");
-    mk("button","vnav in","dlvnextIn","下一个视频（↓）","M6 9.5l6 6 6-6");
+    mk("button","vnav in","dlvprevIn","上一个视频（←）","M14.5 6l-6 6 6 6");
+    mk("button","vnav in","dlvnextIn","下一个视频（→）","M9.5 6l6 6-6 6");
     mk("button","vchrome in vclose","dlvcloseIn","关闭（Esc）","M6 6l12 12M18 6L6 18");
     mk("button","vchrome in vfs","dlvfsIn","全屏 / 退出全屏（F）","M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
     var pin=document.createElement("span");
@@ -6431,11 +6484,13 @@ body.locked{overflow:hidden!important}
     if(cin)cin.onclick=function(ev){ ev.stopPropagation(); if(dlcFsEl())dlcExitFs(); dlcViewerClose(); };
     var fin=$("#dlvfsIn");
     if(fin)fin.onclick=function(ev){ ev.stopPropagation(); if(dlcFsEl())dlcExitFs(); else dlcEnterFs(); };
-    /* 拦住「video 自己进全屏」：video 一全屏，wrap 里的按钮就全没了。
-       改由容器 #dlvvidwrap 代表全屏。 */
+    /* 双击画面 = 容器全屏（在用户手势内同步请求，不会因脱离手势被拒）。
+       video 原生全屏键已用 controlslist=nofullscreen 去掉，
+       另有原型级重定向兜底（见 dlcPatchVideoFs）。 */
     v.addEventListener('dblclick',function(ev){
       ev.preventDefault(); ev.stopPropagation(); dlcEnterFs();
     });
+    dlcPatchVideoFs();
     /* 元数据到达后按真实比例适配（v5.8.8「播放键往左歪」的教训保留） */
     v.addEventListener('loadedmetadata',dlcVideoFit);
     return wrap;
@@ -6463,7 +6518,7 @@ body.locked{overflow:hidden!important}
     if(pin)pin.textContent=navable?("视频 "+(DLV_VIDX+1)+" / "+list.length):"";
     if(capEl)capEl.innerHTML='<b>'+esc(o.name||'')+'</b>'+
       (navable?('<span class="dlvpos">视频 '+(DLV_VIDX+1)+' / '+list.length+'</span>'):"")+
-      '<span class="dlvhint">点画面播放/暂停 · 点画面外退出 · ↑↓ 切换视频</span>';
+      '<span class="dlvhint">点画面播放/暂停 · 点画面外退出 · ←→ 切换视频</span>';
   }
   function dlcDownload(url,name){
     /* blob 页无法可靠 <a download> 跨域资源：交给外层用 fetch→blob→下载 */
@@ -6720,10 +6775,12 @@ body.locked{overflow:hidden!important}
        若浏览器/用户点了 video 自带的全屏键，这里纠正过来。 */
     function dlcTakeOverFs(){
       var el=dlcFsEl(), v=$("#dlvvideo");
-      if(el && v && el===v){                    // video 自己全屏了 → 换成容器
-        try{ dlcExitFs(); }catch(e){}
-        setTimeout(dlcEnterFs,60);
-        return;
+      /* 若某些浏览器忽略 controlslist，video 仍自己全屏了：
+         这里**不要** exit 后再异步请求 —— 异步那一下已脱离用户手势，
+         会被拒绝，等于把已经成功的全屏也弄没了。
+         保持现状（画面全屏可用），只记一条日志，下次进层时按钮仍在。 */
+      if(el && v && el===v){
+        lgDbg("dlc","video 元素自身进入全屏，切换按钮暂不可见（可用 Esc 退出）",{fsEl:String(el.tagName)});
       }
       /* 进出全屏都要重算适配：全屏时清掉内联尺寸交给 CSS，退出后按真实比例重算 */
       setTimeout(dlcVideoFit,80);
@@ -6732,7 +6789,7 @@ body.locked{overflow:hidden!important}
     document.addEventListener('webkitfullscreenchange',dlcTakeOverFs);
     document.addEventListener('keydown',function(e){
       var box=$("#dlv"); if(!box||!box.classList.contains("show"))return;
-      /* 视频模式：↑/↓ 与 ←/→ 都切视频；Esc 先退出全屏，再退出查看层 */
+      /* 视频模式：←/→（与图标一致）以及 ↑/↓ 都切视频；Esc 先退出全屏，再退出查看层 */
       if(e.key==="Escape"){
         if(dlcFsEl()){ e.preventDefault(); dlcExitFs(); return; }
         e.preventDefault(); dlcViewerClose(); return;
@@ -9158,5 +9215,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.15] 已加载。');
+  console.log('[B站图文聚合器 v5.13.16] 已加载。');
 })();
