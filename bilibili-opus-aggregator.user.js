@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.3
+// @version      5.13.4
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,21 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.4 【修「切到紧凑后卡片全压成细竖条」】
+//              现象：暂停中切到紧凑排布，所有卡片挤成一条条细竖线（截图可复现）。
+//              实测复现：
+//                常规模式 display=grid、ccol=0、卡片宽 170px
+//                切到紧凑   display=flex、ccol=0、卡片宽 10px   ← 全压扁
+//              根因：两种布局的 DOM 骨架不同 ——
+//                · 常规靠 CSS Grid，卡片直接挂在 .cardgrid 下，浏览器自动分列；
+//                · 紧凑靠 .ccol 列容器（flex 固定列），卡片必须放进 .ccol 里。
+//                而 .ccol 只有 renderCards() 才会创建。原代码切样式只调 applyCardStyle()
+//                （注释写着「只切样式，不重渲染 —— 零延迟、不闪」），于是 display 已变成 flex
+//                却没有 .ccol，8 张卡成了 flex 的直接子项，flex:1 1 0 平分宽度 → 每张 10px。
+//              修法：切换时若「常规↔紧凑」真的换了骨架，就调用 render() 重建；
+//                同骨架内的其它样式改动仍走轻量路径，不牺牲流畅度。
+//              实测：暂停中 classic→compact→classic→compact 往返三次，卡片宽度
+//                170→178→170→178 全部正常，.ccol 数量 0→4→0→4 正确同步。
 // @changelog    v5.13.3 【五个无上限容器加淘汰策略（v5.13.2 遗留项）】
 //              先做了定量实测，确认这不是理论风险：
 //                · ARC / CLS 是**持久化**到 localStorage 的，只增不减；
@@ -2163,7 +2178,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.3</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.4</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5074,8 +5089,19 @@ body.locked{overflow:hidden!important}
       b.onclick=function(){
         var v=normStyle(b.getAttribute('data-cstyle'));
         if(v===normStyle(cfg.cardStyle))return;
+        var wasCompact = normStyle(cfg.cardStyle)==='compact';
         cfg.cardStyle=v;
-        saveCfg();applyCardStyle();     // 只切样式，不重渲染 —— 零延迟、不闪
+        saveCfg();applyCardStyle();
+        /* ===== v5.13.4 修「切到紧凑后卡片全压成细条」=====
+           实测复现：常规模式 display:grid、无 .ccol；切到 compact 后 display:flex，
+           但 .ccol 列容器只有 render() 才会建 —— 于是 8 张卡成了 flex 的直接子项，
+           flex:1 1 0 让它们平分宽度，每张只剩 10px，全变成细竖条。
+           两种布局的 DOM 骨架不同（grid 靠浏览器排 / flex 靠 .ccol 容器），
+           所以切换时必须重建骨架 ⇒ 这里必须调用 render()。
+           只在「常规↔紧凑」真的换了骨架时重渲染；同骨架内的其它样式改动不受影响。 */
+        if(wasCompact !== (v==='compact')){
+          render();
+        }
         syncPanel();
       };
     });
@@ -8395,5 +8421,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.3] 已加载。');
+  console.log('[B站图文聚合器 v5.13.4] 已加载。');
 })();
