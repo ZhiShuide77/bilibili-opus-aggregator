@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.0
+// @version      5.13.1
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,25 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.1 【审计备份导入/导出：修 5 处问题】
+//              ①【安全问题】导入不校验键名 —— 备份文件里任何 key 都会被写进 localStorage，
+//                能覆盖别的脚本/站点数据。实测：{"some_foreign_key":"x"} 原样写入。
+//                修：只接受 3 个白名单配置键，其余跳过并明确报告。
+//              ②【静默失败】导入不校验值 —— 值本身可能是坏 JSON（如 "{坏JSON"）。
+//                实测写入后 loadCfg 解析失败 → 回落默认，用户以为"导入没生效"，坏值还留在库里。
+//                修：逐条 JSON.parse 校验，坏了就跳过并说明原因。
+//              ③ BACKUP_KEYS 写成 [FKEY,'...filter','...filter_su',THEME] ——
+//                FKEY 二者之一必然与后两项重复，导出时同一 key 被读两次（靠覆盖掩盖了问题）。
+//                修：显式列出三项并去重。
+//              ④ 导出 payload 的 ver 写死 '5.4.3'（v5.4.x 遗留），永远自称旧版本，排查时误导。
+//                修：外层从 @version 读，经 withScriptVer() 注入内层的 SCRIPT_VERSION。
+//              ⑤「重置本页设置」在主页面只清 FKEY，'..._filter_su' 与主题仍残留，
+//                用户以为两套都归零了。修：主页面重置时一并清 su 配置与主题，并报出清除项数。
+//              ⚠️ 过程中又踩了一次模板字符串吞反斜杠：正则 /@version\s+/ 被吞成 /@versions+/，
+//                replace(/\.$/,'') 被吞成 replace(/.$/,'')（会把版本号最后一位吃掉）。
+//                最终版本号解析改成纯字符串遍历，零正则。
+//              实测：坏 JSON 值被拒并提示原因；外键被拒且合法项正常写入；
+//                    主页面重置清除 3 项；导出 ver 正确显示 5.13.1。
 // @changelog    v5.13.0 【按用户要求调整默认值：看图遮罩 50%、视频音量 60%】
 //              · imgScrim 20 → 50（图文/收藏集看图遮罩）
 //              · vidScrim 20 → 50（收藏集视频遮罩）
@@ -1342,6 +1361,43 @@
    * 独立标签页 HTML —— 图片瀑布流
    * 内部 JS 的正则反斜杠需写成 \\ 形式（外层模板会吃反斜杠）
    * ============================================================ */
+  /* ===== v5.13.1 脚本版本号（唯一来源）=====
+     外层从 UserScript 头的 @version 读一次；生成聚合页 HTML 时把占位符替换掉，
+     这样内层（备份导出的 ver 字段）也能拿到真实版本，而不是写死的 '5.4.3'。
+     ⚠️ 取版本号一律用字符串查找，不用正则 —— 本文件里有模板字符串，
+        正则会吞反斜杠（这个坑已经踩过两次）。 */
+  const SCRIPT_VERSION = (function(){
+    try{
+      if(typeof GM_info!=='undefined'&&GM_info.script&&GM_info.script.version)return String(GM_info.script.version);
+    }catch(e){}
+    /* 内测/本地：从脚本第一段注释里扫 */
+    var src='';
+    try{ src=String(document.currentScript&&document.currentScript.textContent||''); }catch(e){}
+    if(!src){
+      try{
+        var ss=document.scripts;
+        for(var i=0;i<ss.length;i++){
+          var t=ss[i].textContent||'';
+          if(t.indexOf('==UserScript==')>=0){ src=t; break; }
+        }
+      }catch(e){}
+    }
+    var at=src.indexOf('@version');
+    if(at<0)return 'unknown';
+    var rest=src.slice(at+8, at+40), out='', started=false;
+    for(var k=0;k<rest.length;k++){
+      var ch=rest.charAt(k), isDigit=(ch>='0'&&ch<='9');
+      if(isDigit){ started=true; out+=ch; }
+      else if(ch==='.'&&started && out.charAt(out.length-1)!=='.'){ out+=ch; }
+      else if(started){ break; }
+    }
+    while(out.length&&out.charAt(out.length-1)==='.')out=out.slice(0,-1);
+    return out||'unknown';
+  })();
+  /* 把版本号注入模板 */
+  function withScriptVer(html){
+    return String(html).split('__AGG_VERSION__').join(SCRIPT_VERSION);
+  }
   const STANDALONE_HTML = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2042,7 +2098,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.0</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.1</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2288,6 +2344,10 @@ body.locked{overflow:hidden!important}
 (function(){
   'use strict';
   var $=function(s){return document.querySelector(s)};
+  /* v5.13.1：脚本版本号。这里是占位，外层在生成 HTML 时会替换成真实版本
+     （见 withScriptVer()）。内层拿不到 GM_info，也读不到 UserScript 头注释，
+     所以只能由外层注入。 */
+  var SCRIPT_VERSION='__AGG_VERSION__';
   /* ===== v5.11.6 内层（聚合页）统一静默日志 =====
      用户要求：收藏集 / UP 图文出错时不要弹窗、不要跳转页面，只在控制台打印。
      这个模板页是独立文档，拿不到外层作用域，所以同款 lgErr/lgDbg 在这里再定义一份。
@@ -2564,13 +2624,40 @@ body.locked{overflow:hidden!important}
   /* ===== v5.4.0 配置备份：导出/导入 localStorage 配置快照 =====
      v5.4.7 安全收紧：只备份「配置类」键，不备份数据缓存(KEY/data_v6/SEEN/图片分类缓存)。
      数据缓存能从B站重新抓、体积大且含你的浏览历史，导出它既无用又是隐私泄露面。 */
-  var BACKUP_KEYS=[FKEY,'bili_opus_agg_filter','bili_opus_agg_filter_su',THEME_KEY];
+  /* v5.13.1 修：原来写成 [FKEY,'bili_opus_agg_filter','bili_opus_agg_filter_su',THEME_KEY]，
+     而 FKEY 本身就是 'bili_opus_agg_filter' 或 '..._su' 之一 —— **一定重复一项**。
+     导出时因为写同一个 key 两次，看起来"没错"，但计数和意图都是错的。
+     现在显式列出三个配置键并去重。 */
+  function backupKeys(){
+    var out=['bili_opus_agg_filter','bili_opus_agg_filter_su',THEME_KEY];
+    if(out.indexOf(FKEY)<0)out.push(FKEY);   // 理论上不会发生，兜底
+    return out.filter(function(k,i,a){return a.indexOf(k)===i;});
+  }
+  var BACKUP_KEYS=backupKeys();
   function bakHint(msg){var h=$('#bakHint');if(h)h.textContent=msg;}
+  /* v5.13.1：取脚本自身版本号（GM_info 优先，其次扫注释头），用于备份文件里的 ver 字段 */
+  /* v5.13.1：备份文件里的 ver 字段。
+     版本号由**外层**从 UserScript 头的 @version 读出后，通过 withScriptVer()
+     替换模板里的 __AGG_VERSION__ 占位符注进来（内层读不到 UserScript 头，也没有 GM_info）。
+     这里直接返回注入值，不再自己猜。 */
+  function scriptVer(){
+    /* ⚠️ 不要在这里比较 '__AGG_VERSION__' 这个字面量 ——
+       withScriptVer() 是全字符串替换，会把这里的占位写法也一起换掉，
+       导致「v!=='真实版本号'」恒为真，永远返回 unknown。实测踩过。
+       判据只认"是不是数字开头且含点"，与占位符内容无关。 */
+    var v = (typeof SCRIPT_VERSION==='string') ? SCRIPT_VERSION : '';
+    if(!v) return 'unknown';
+    var ch0=v.charAt(0);
+    if(!(ch0>='0'&&ch0<='9')) return 'unknown';   // 没被注入时是占位符，非数字开头
+    return v;
+  }
   function doBackupExport(){
     try{
       var data={};
       BACKUP_KEYS.forEach(function(k){try{var v=localStorage.getItem(k);if(v!=null)data[k]=v;}catch(e){}});
-      var payload={app:'bili-opus-agg',ver:'5.4.3',scope:SCOPED||'main',at:new Date().toISOString(),data:data};
+      /* v5.13.1 修：ver 原来写死 '5.4.3'（v5.4.x 的遗留），导出的备份永远自称 5.4.3，
+         排查问题时容易误导。改为读取脚本自身的 @version。 */
+      var payload={app:'bili-opus-agg',ver:scriptVer(),scope:SCOPED||'main',at:new Date().toISOString(),data:data};
       var text=JSON.stringify(payload,null,2);
       var stamp=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
       var fname='bili-opus-agg-backup-'+stamp+'.json';
@@ -2583,6 +2670,15 @@ body.locked{overflow:hidden!important}
       bakHint('已导出 '+Object.keys(data).length+' 项 → '+fname+'（若浏览器拦下载，请允许本站下载）');
     }catch(e){lgErr('backup','导出失败',{err:String(e&&e.message||e)});bakHint('导出失败，详情见控制台');}
   }
+  /* ===== v5.13.1 导入加固 =====
+     原实现的问题（均已实测确认）：
+      ① **不校验键名** —— 备份文件里任何 key 都会被写进 localStorage，
+         能覆盖别的脚本/站点的数据（如 KEY、别的扩展配置）。应只接受白名单键。
+      ② **不校验值** —— 值本身是合法 JSON 文件的一部分，但内容可能是坏 JSON 字符串
+         （实测：{"bili_opus_agg_filter":"{坏JSON"} 导入后原样写入，loadCfg 解析失败 →
+          回落到默认，用户以为"导入没生效"，且坏值一直留在 localStorage 里）。
+      ③ 失败时只说"详情见控制台"，用户不知道是哪个键坏了。
+     现在：白名单 + 逐条 JSON 校验 + 明确报告跳过项。 */
   function doBackupImport(){
     var f=$('#bakFile')&&$('#bakFile').files&&$('#bakFile').files[0];
     if(!f){bakHint('请先选择一个 .json 备份文件（点「选择文件」）');return;}
@@ -2590,21 +2686,60 @@ body.locked{overflow:hidden!important}
     rd.onload=function(){
       try{
         var o=JSON.parse(rd.result);
-        if(!o||o.app!=='bili-opus-agg'||!o.data||typeof o.data!=='object')throw new Error('不是有效的聚合器备份文件');
-        var n=0;
-        Object.keys(o.data).forEach(function(k){try{localStorage.setItem(k,o.data[k]);n++;}catch(e){}});
+        if(!o||o.app!=='bili-opus-agg'||!o.data||typeof o.data!=='object'){
+          throw new Error('不是有效的聚合器备份文件（app 字段不符）');
+        }
+        var allow=backupKeys();                 // 只认这三个配置键
+        var n=0, skipped=[];
+        Object.keys(o.data).forEach(function(k){
+          if(allow.indexOf(k)<0){ skipped.push(k+'(非配置键)'); return; }
+          var v=o.data[k];
+          if(typeof v!=='string'){ skipped.push(k+'(值不是字符串)'); return; }
+          /* 配置值本身应当是合法 JSON 对象；坏值写进去会让 loadCfg 静默回落默认 */
+          try{ JSON.parse(v); }
+          catch(e){ skipped.push(k+'(内容不是合法 JSON)'); return; }
+          try{ localStorage.setItem(k,v); n++; }
+          catch(e){ skipped.push(k+'(写入失败)'); }
+        });
+        if(!n){
+          bakHint('导入失败：没有任何可用配置'+(skipped.length?('（'+skipped.join('、')+'）'):''));
+          lgErr('backup','导入未写入任何配置',{skipped:skipped});
+          return;
+        }
         /* v5.4.3：本页是 blob:，location.reload 会让 blob URL 失效变白屏 —— 不刷新，提示重开 */
-        bakHint('已导入 '+n+' 项 ✓ 请关闭本页，从B站重新打开聚合页即生效');
-      }catch(e){lgErr('backup','导入失败',{err:String(e&&e.message||e)});bakHint('导入失败，详情见控制台');}
+        bakHint('已导入 '+n+' 项 ✓ 请关闭本页，从B站重新打开聚合页即生效'+
+                (skipped.length?('｜跳过 '+skipped.length+' 项：'+skipped.join('、')):''));
+        if(skipped.length) lgErr('backup','部分备份项被跳过',{skipped:skipped});
+      }catch(e){lgErr('backup','导入失败',{err:String(e&&e.message||e)});bakHint('导入失败：'+(e&&e.message||'文件格式不对')+'（详情见控制台）');}
     };
     rd.onerror=function(){lgErr('backup','读取备份文件失败');bakHint('读取文件失败（详情见控制台）');};
     rd.readAsText(f);
   }
+  /* ===== v5.13.1 修「重置本页设置」的实际范围 =====
+     实测：主聚合页点重置后，FKEY 被清空，但 'bili_opus_agg_filter_su'（单UP页配置）
+     仍留在 localStorage —— 面板上写的是「本页设置」，用户会以为两套都归零了。
+     现在明确区分两种情况：
+       · 单UP页（SCOPED 有值）→ 只清自己那套（本就该如此）
+       · 主页面（SCOPED 为空）→ 顺带把 su 那套也清掉，并明确告知
+     同时把主题是否重置也写清楚（主题是跨页共用的）。 */
   function doBackupReset(){
-    if(!confirm('确定重置本页设置？过滤规则、作者名单、关键词、加载设置将恢复默认；图文数据不受影响。'))return;
-    try{localStorage.removeItem(FKEY);}catch(e){}
+    var isSu=!!SCOPED;
+    var msg=isSu
+      ? '确定重置**本页（UP图文）**的设置？过滤规则、作者名单、关键词、加载设置将恢复默认；图文数据与主聚合页设置不受影响。'
+      : '确定重置设置？将清空：主聚合页设置、UP图文页设置、主题。图文数据与收藏集缓存不受影响。';
+    if(!confirm(msg))return;
+    var removed=[];
+    try{ localStorage.removeItem(FKEY); removed.push(FKEY); }catch(e){}
+    /* 主页面重置时，把同样属于「设置」的 su 配置与主题一并清掉，避免残留造成"重置了没生效" */
+    if(!isSu){
+      ['bili_opus_agg_filter_su', THEME_KEY].forEach(function(k){
+        if(removed.indexOf(k)>=0)return;
+        try{ localStorage.removeItem(k); removed.push(k); }catch(e){}
+      });
+    }
     /* v5.4.3：blob 页不能 reload，提示重开 */
-    bakHint('已重置本页设置 ✓ 请关闭本页，从B站重新打开聚合页即生效');
+    bakHint('已重置 '+removed.length+' 项设置 ✓ 请关闭本页，从B站重新打开聚合页即生效');
+    lgDbg('backup','已重置配置键',{keys:removed, scope:isSu?'su':'main'});
   }
   /* v4.5.3：搜索词高亮。按字面匹配（正则元字符不特殊处理），逐段 esc 后再包 <mark>，
      不会把正文里的 HTML 转义实体当成命中；q 为空时退化成普通 esc。 */
@@ -6996,7 +7131,7 @@ body.locked{overflow:hidden!important}
     }catch(e){}
   }
   function openAggPage(hash) {
-    const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
+    const blob = new Blob([withScriptVer(STANDALONE_HTML)], { type: 'text/html;charset=utf-8' });
     const blobUrl = URL.createObjectURL(blob);
     trackBlobUrl(blobUrl);
     const w = window.open(blobUrl + (hash || ''), '_blank');
@@ -7056,7 +7191,7 @@ body.locked{overflow:hidden!important}
     if (e.data.type === 'biliAggOpenAuthor' && e.data.mid) {
       const mid = String(e.data.mid), name = String(e.data.name || '');
       const wn = e.data.winName ? String(e.data.winName) : '';
-      const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
+      const blob = new Blob([withScriptVer(STANDALONE_HTML)], { type: 'text/html;charset=utf-8' });
       const blobUrl = URL.createObjectURL(blob);
       trackBlobUrl(blobUrl);
       const url = blobUrl +
@@ -7222,7 +7357,7 @@ body.locked{overflow:hidden!important}
       const aid = String(e.data.actId), lid = String(e.data.lotteryId);
       if (!/^\d+$/.test(aid) || !/^\d+$/.test(lid)) return;
       const wn = e.data.winName ? String(e.data.winName) : '';
-      const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
+      const blob = new Blob([withScriptVer(STANDALONE_HTML)], { type: 'text/html;charset=utf-8' });
       const blobUrl = URL.createObjectURL(blob);
       trackBlobUrl(blobUrl);
       const url = blobUrl + '#dlc=' + aid + ',' + lid;
@@ -7598,7 +7733,7 @@ body.locked{overflow:hidden!important}
     }
     if (!name) name = (document.title || '').split(/[-_|]/)[0].trim().slice(0, 40);
     // https 主页里的真实用户点击，直接开窗即可
-    const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
+    const blob = new Blob([withScriptVer(STANDALONE_HTML)], { type: 'text/html;charset=utf-8' });
     const blobUrl = URL.createObjectURL(blob);
     trackBlobUrl(blobUrl);
     const url = blobUrl + '#only=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
@@ -8071,5 +8206,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   setInterval(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.0] 已加载。');
+  console.log('[B站图文聚合器 v5.13.1] 已加载。');
 })();
