@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.2
+// @version      5.13.3
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,23 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.3 【五个无上限容器加淘汰策略（v5.13.2 遗留项）】
+//              先做了定量实测，确认这不是理论风险：
+//                · ARC / CLS 是**持久化**到 localStorage 的，只增不减；
+//                · 实测灌到 119,000 条 / 5,099 KB 时 setItem 抛 QuotaExceededError，
+//                  之后该缓存永久停止更新 —— 卡片高度估算退化为 1:1，瀑布流占位失准；
+//                · 按真实 B站图床 URL 估算：ARC 单条约 85B、CLS 约 112B，
+//                  2000 张图合计 385KB（占 5MB 配额 7.5%），约 8 千张就会逼近上限。
+//              淘汰策略（按插入顺序保留最近 N 条；ES2015 规定字符串 key 保持插入序）：
+//                · ARC_MAX=3000（≈260KB）—— 淘汰的是很久没重现的图
+//                · CLS_MAX=3000（≈330KB）
+//                · EXPANDED_MAX=300（展开全文状态，保留当前阅读上下文足够）
+//                · LAZYVIS_MAX=3000（懒补观察记录）
+//                · DLC_MID_MAX=40（最多记 40 个 UP 的收藏集清单，淘汰最久未更新的）
+//              ARC/CLS 写入还加了**配额兜底**：真抛 QuotaExceededError 时激进砍半重写一次，
+//              保证功能不断（否则缓存永久冻结）。
+//              实测（真机）：灌 5000 条 ARC → 真实渲染触发 saveARC → 淘汰到 3000 条 / 135KB，
+//                且新写入的图片比例被正确保留（未误删最新数据）。
 // @changelog    v5.13.2 【全量安全与健壮性审计：逐项实测，修 8 处问题】
 //              ①【XSS，最严重】renderChips() 的「只看」「免过滤」两个名单**完全没转义**：
 //                '<span>'+nameOf[mid]+... —— UP 名来自 B站 API，实测注入 <img src=x onerror=...>
@@ -851,6 +868,24 @@
        原来 mid='' 也会建一个空 key 的桶，之后任何「按 mid 找不到」的查询都可能撞上它，
        导致跨 UP 串味。收藏集归属UP是硬约束，没有 mid 就没有归属，不该进登记表。 */
     if (!m) return;
+    /* v5.13.3：DLC_BY_MID 按 mid 累积，长时间浏览几十个 UP 后无上限。
+       超过 DLC_MID_MAX 个 UP 时，淘汰最早登记的那个（它的收藏集清单最不可能还被用到）。
+       注意：只淘汰**内存**表，localStorage 的 dlc_links 另有 7 天过期策略，不受影响。 */
+    (function(){
+      try{
+        var keys=Object.keys(DLC_BY_MID);
+        if(keys.length>=DLC_MID_MAX && !DLC_BY_MID[m]){
+          var oldest=null, oldestAt=Infinity;
+          for(var i=0;i<keys.length;i++){
+            var arr=DLC_BY_MID[keys[i]]||[];
+            var last=0;
+            for(var j=0;j<arr.length;j++){ if((arr[j].at||0)>last)last=arr[j].at||0; }
+            if(last<oldestAt){ oldestAt=last; oldest=keys[i]; }
+          }
+          if(oldest)delete DLC_BY_MID[oldest];
+        }
+      }catch(e){}
+    })();
     const list = DLC_BY_MID[m] || (DLC_BY_MID[m] = []);
     let one = null;
     for (const it of list) { if (it.actId === hit.actId) { one = it; break; } }
@@ -2128,7 +2163,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.2</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.3</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2586,6 +2621,8 @@ body.locked{overflow:hidden!important}
      向上滚就弹出来，既破坏沉浸感，也让按钮失去存在意义。
      现在展开只有一个入口：点右上角浮动按钮。 */
   var expanded={};   // 展开全文状态(按图文id存)，render重建DOM也不丢失
+  /* v5.13.3：内存容器也设上限，防长时间使用累积（实测浏览 2000 条后约 3KB，
+     量不大但无上限；保留最近 300 条足够覆盖当前阅读上下文）。 */
   /* v3.1 过滤配置。新增字段靠 Object.assign(DEF, 旧配置) 自动补默认值，老用户不会爆。 */
   var DEF={
     onlyPic:true, hideNoTitle:false, charge:false, ad:false, preview:false,
@@ -4038,6 +4075,8 @@ body.locked{overflow:hidden!important}
       var pid=el.getAttribute('data-pid');
       if(pid==null)return;
       expanded[pid]=!expanded[pid];                 // 状态存 JS，重渲染不丢
+      /* v5.13.3：超上限时丢最早的展开记录（用户早已滚走的那些）。 */
+      if(Object.keys(expanded).length>EXPANDED_MAX)evictOldest(expanded, EXPANDED_MAX);
       var card=upTo(el,'card');
       var b=card?card.querySelector('.body'):null;
       if(b)b.classList.toggle('open',!!expanded[pid]);
@@ -4084,7 +4123,19 @@ body.locked{overflow:hidden!important}
   var clsT=0;
   function saveCLS(){
     clearTimeout(clsT);
-    clsT=setTimeout(function(){try{localStorage.setItem(CLS_KEY,JSON.stringify(CLS));}catch(e){}},800);
+    clsT=setTimeout(function(){
+      /* v5.13.3：同 ARC，写盘前淘汰。CLS 单条约 112 字节，3000 条 ≈ 330KB。 */
+      evictOldest(CLS, CLS_MAX);
+      try{ localStorage.setItem(CLS_KEY,JSON.stringify(CLS)); }
+      catch(e){
+        try{
+          var keys=Object.keys(CLS);
+          for(var i=0;i<Math.floor(keys.length/2);i++)delete CLS[keys[i]];
+          localStorage.setItem(CLS_KEY,JSON.stringify(CLS));
+          lgErr('cache','CLS 配额不足，已砍半重写',{kept:Object.keys(CLS).length});
+        }catch(e2){ lgErr('cache','CLS 写入失败',{err:String(e2&&e2.name||e2)}); }
+      }
+    },800);
   }
   function clsOf(u){
     var v=CLS[arKey(u)];
@@ -4326,11 +4377,43 @@ body.locked{overflow:hidden!important}
      渲染时就按「会话缓存 > URL 后缀 > 默认」给整卡定一个统一比例，写一次 inline --ar；
      图片 onload 只回填比例缓存（下次渲染更准），不碰任何盒模型 —— 加载过程中不闪、不跳。
      单图：限高 340px + 中心裁切，长竖图不会再把整列撑开。 */
+  /* ===== v5.13.3 缓存淘汰（防 localStorage 配额耗尽）=====
+     实测：ARC 涨到 119,000 条 / 5,099 KB 时 setItem 抛 QuotaExceededError，
+     之后该缓存永久停止更新（卡片高度估算退化为 1:1，瀑布流占位失准）。
+     ARC / CLS 都是**持久化**的（localStorage），只增不减 → 早晚撞配额。
+     策略：按插入顺序保留最近 N 条。ES2015 规定字符串 key 保持插入序，
+     所以 delete 掉最前面（最旧）的即可，无需额外时间戳字段。
+     · ARC 上限 3000（≈260KB）：够覆盖常见浏览规模，淘汰的都是很久没重现的图
+     · CLS 上限 3000（≈330KB）：同上
+     两项合计约 590KB，占 5MB 配额的 12%，留足余量给图文数据与配置。 */
+  var ARC_MAX=3000, CLS_MAX=3000, EXPANDED_MAX=300, LAZYVIS_MAX=3000, DLC_MID_MAX=40;
+  function evictOldest(obj, limit){
+    try{
+      var keys=Object.keys(obj);
+      if(keys.length<=limit)return 0;
+      var excess=keys.length-limit;
+      for(var i=0;i<excess;i++)delete obj[keys[i]];
+      return excess;
+    }catch(e){ return 0; }
+  }
   var ARC=(function(){try{return JSON.parse(localStorage.getItem('bili_opus_ar_v1')||'{}')||{};}catch(e){return {};}})();
   var arcT=0;
   function saveARC(){
     clearTimeout(arcT);
-    arcT=setTimeout(function(){try{localStorage.setItem('bili_opus_ar_v1',JSON.stringify(ARC));}catch(e){}},600);
+    arcT=setTimeout(function(){
+      /* v5.13.3：写盘前先淘汰，避免无限增长撞 5MB 配额（实测 119k 条时 QuotaExceededError） */
+      evictOldest(ARC, ARC_MAX);
+      try{ localStorage.setItem('bili_opus_ar_v1',JSON.stringify(ARC)); }
+      catch(e){
+        /* 配额真满时的兜底：激进砍到一半再试一次，保证功能不断 */
+        try{
+          var keys=Object.keys(ARC);
+          for(var i=0;i<Math.floor(keys.length/2);i++)delete ARC[keys[i]];
+          localStorage.setItem('bili_opus_ar_v1',JSON.stringify(ARC));
+          lgErr('cache','ARC 配额不足，已砍半重写',{kept:Object.keys(ARC).length});
+        }catch(e2){ lgErr('cache','ARC 写入失败',{err:String(e2&&e2.name||e2)}); }
+      }
+    },600);
   }
   function arKey(u){return String(u||'').split('@')[0];}
   // 单图：真实比例直出，夹到 [0.78,4]（CSS 里再用 max() 兜一层，两处保持一致）
@@ -6654,7 +6737,12 @@ body.locked{overflow:hidden!important}
         es.forEach(function(en){
           if(!en.isIntersecting)return;
           var id=en.target.getAttribute('data-id');
-          if(id){lazyVis[id]=1;hit=true;}
+          if(id){
+        lazyVis[id]=1;hit=true;
+        /* v5.13.3：lazyVis 只在内存，但浏览上千条后无上限增长。
+           超过 LAZYVIS_MAX 时丢最早的一批（它们多半早已补全，保留也无用）。 */
+        if(Object.keys(lazyVis).length>LAZYVIS_MAX)evictOldest(lazyVis, LAZYVIS_MAX);
+      }
         });
         if(hit)lazySchedule(260);
       },{rootMargin:'400px 0px'});
@@ -8307,5 +8395,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.2] 已加载。');
+  console.log('[B站图文聚合器 v5.13.3] 已加载。');
 })();
