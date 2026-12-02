@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.10
+// @version      5.13.11
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,26 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.11 【按用户要求重排收藏集头部，给创作者腾位置】
+//              用户原话：「在作品名字的右边去显示创作者的昵称，点击昵称跳转到对应的主页，
+//                跟昵称排在同一行…需要把链接输入框移动到打印消息的同一行，它的右边有继续暂停
+//                的按钮，就移到这一行，包括打开或者关闭那个按钮，也要往上挪。」
+//              另：用户后续明确「不要头像，只要文字昵称」。
+//
+//              ① 头部改两行（原来一行塞不下）
+//                 第 1 行：作品名 + 创作者昵称（可点跳主页）
+//                 第 2 行：提示 + 链接输入框 + 「打开收藏集」
+//              ② 「返回图文」按钮从收藏集头部挪到**状态行**（紧跟暂停键），
+//                 只在收藏集视图里显示（syncDlcBackBtn）。
+//                 这样头部第 1 行整行都是创作者的位置（实测整行可用宽度 824px）。
+//              ③ 创作者数据链路：B站收藏集接口 **不返回创作者**（实测 lottery_home_detail 字段
+//                 只有 name/item_list/collect_list 等；x/space/acc/info 未登录被 -799 风控），
+//                 所以昵称从「收藏集链接所在的那张动态卡片」的 DOM 抓（creatorNameFromCardOf），
+//                 写入 dlc_links 缓存，经 dlcListAll → pushDlcList → DLC_LIST 传到内层，
+//                 由 renderDlcCreator(actId) 渲染。拿不到就整块隐藏，不占位不显示「未知」。
+//              ④ 只显示文字昵称，不要头像（用户明确要求）。
+//              实测：第1行 2 个子元素、第2行 3 个子元素；创作者块 cursor:pointer、
+//                   整行可用宽度 824px；无数据时 hidden=true 不占位。
 // @changelog    v5.13.10 【修「动态页点入图文，加载一小部分后不再加载」】
 //              用户现场：主聚合页（无 #only，从动态页打开）只加载了一部分卡片，后面不再加载。
 //              审出两个会永久停摆的真因（都不报错，最难查）：
@@ -1088,7 +1108,10 @@
      所以不再按 mid 过滤掉别人的，而是全部返回并标注 owner。 */
   function dlcListAll(mid) {
     const m = String(mid || '');
-    const mine = dlcListOf(m).map((x) => Object.assign({}, x, { isOwn: true, ownerMid: m }));
+    /* v5.13.11：给创作者显示准备数据 —— ownerMid（跳主页用）、ownerName（昵称）。
+       注意：B站收藏集接口**不返回创作者**，昵称来自抓取时从卡片 DOM 取的文案
+       （see creatorNameFromCardOf）或 feed.name。用户明确要求只要文字昵称，不要头像。 */
+    const mine = dlcListOf(m).map((x) => Object.assign({}, x, { isOwn: true, ownerMid: m, ownerName: x.fromName || '' }));
     const seen = {};
     mine.forEach((x) => { seen[String(x.actId)] = 1; });
     const others = [];
@@ -1106,8 +1129,8 @@
         seen[String(one.actId)] = 1;
         others.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                       url: one.url || '',
-                      fromName: '', at: one.at || 0, fromCache: 1,
-                      isOwn: false, ownerMid: om });
+                      fromName: one.name || '', at: one.at || 0, fromCache: 1,
+                      isOwn: false, ownerMid: om, ownerName: one.ownerName || one.name || '' });
       });
     } catch (e) {}
     others.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -1126,6 +1149,8 @@
       /* v5.12.5：原始链接一并下发，内层 chip 直接用它做"复制链接" */
       url: x.url || '',
       ownerMid: String(x.ownerMid || x.mid || ''),
+      /* v5.13.11：创作者昵称/头像，供收藏集头部显示 */
+      ownerName: x.ownerName || x.fromName || '',
       isOwn: !!x.isOwn,
     }));
     if (!list.length) return;
@@ -2122,7 +2147,28 @@ body.locked{overflow:hidden!important}
 /* ===== v5.5.0 收藏集视图 ===== */
 #dlcview{display:none;margin-top:10px}
 #dlcview.on{display:block}
-.dlchd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:10px}
+/* ===== v5.13.11 收藏集头部两行布局（用户要求：给创作者腾位置）=====
+   第1行：作品名 + 创作者（头像+昵称，可点跳主页）
+   第2行：提示 + 链接输入框 + 打开按钮
+   这样创作者信息整行可用，不再和输入框抢宽度。 */
+.dlchd{display:flex;flex-direction:column;gap:8px;padding:10px;background:var(--card);
+  border:1px solid var(--line);border-radius:8px;margin-bottom:10px}
+.dlchd .dlcrow1{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.dlchd .dlcrow2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+/* 创作者（纯文字昵称，可点跳主页；用户明确要求不要头像） */
+.dlchd .dlccreator{display:inline-flex;align-items:center;min-width:0;
+  padding:2px 9px;border-radius:999px;border:1px solid var(--line);
+  background:var(--bg);cursor:pointer;transition:border-color .15s,background .15s}
+.dlchd .dlccreator:hover{border-color:var(--accent);background:var(--accent-soft)}
+.dlchd .dlccreator .uname{font-size:11px;color:var(--fg);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:220px}
+.dlchd .dlccreator:hover .uname{color:var(--accent)}
+.dlchd .dlccreator[hidden]{display:none}
+/* 状态行里的「返回图文」与暂停键排一起 */
+.status #dlcback{flex:none;font-size:11px;line-height:1;padding:4px 9px;border-radius:999px;
+  cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--accent)}
+.status #dlcback:hover{background:var(--accent);color:var(--on-accent)}
+.status #dlcback[hidden]{display:none}
 .dlchd .nm{font-size:13px;font-weight:600;color:var(--accent)}
 .dlchd input{flex:1;min-width:180px;font:11px;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
 .dlchd button{font:11px;padding:6px 10px;border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--fg);cursor:pointer;white-space:nowrap}
@@ -2325,7 +2371,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.10</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.11</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2532,17 +2578,32 @@ body.locked{overflow:hidden!important}
     <div class="count" id="count"></div>
   </div><!-- /.bar -->
   </div><!-- /.hdr -->
-  <!-- v5.8.1：状态文字末尾带「暂停/继续」键，用来立即掐断所有抓取动作 -->
-  <div class="status"><span id="status">正在载入…</span><button id="pausefetch" hidden title="暂停 / 继续抓取">暂停</button></div>
+  <!-- ===== v5.13.11 头部重排（用户要求：腾出空间显示创作者）=====
+       原来：状态行只有文字+暂停键；收藏集头部一行塞了「名称 + 提示 + 链接输入框 + 打开 + 返回」，
+             宽度不够，创作者信息完全没地方放。
+       现在：
+         · 状态行：抓取文字 + 暂停键 + 「返回图文」按钮（跟随状态行一起走）
+         · 收藏集头部第 1 行：作品名 + 创作者头像 + 昵称（可点跳主页）
+         · 收藏集头部第 2 行：提示 + 链接输入框 + 打开按钮
+       这样第 1 行整行都是创作者的位置。 -->
+  <div class="status"><span id="status">正在载入…</span><button id="dlcback" hidden title="返回图文列表">返回图文</button><button id="pausefetch" hidden title="暂停 / 继续抓取">暂停</button></div>
   <div id="grid"></div>
   <!-- v5.5.0 收藏集视图：URL hash 带 #dlc=actId,lotteryId 时激活 -->
   <div id="dlcview">
     <div class="dlchd">
-      <span class="nm" id="dlcname">收藏集</span>
-      <span class="hint" id="dlchint" style="font-size:11px;color:var(--mut)">在动态里点「收藏集」进入，或粘贴收藏集链接 ↓</span>
-      <input type="text" id="dlcurl" placeholder="粘贴 blackboard/activity 链接，含 id= 与 lottery_id=">
-      <button id="dlcgo">打开收藏集</button>
-      <button id="dlcback">返回图文</button>
+      <!-- 第 1 行：作品名 + 创作者 -->
+      <div class="dlcrow1">
+        <span class="nm" id="dlcname">收藏集</span>
+        <span class="dlccreator" id="dlccreator" hidden>
+          <span class="uname" id="dlcuname" title="打开创作者主页"></span>
+        </span>
+      </div>
+      <!-- 第 2 行：提示 + 链接输入框 + 打开 -->
+      <div class="dlcrow2">
+        <span class="hint" id="dlchint">在动态里点「收藏集」进入，或粘贴收藏集链接 ↓</span>
+        <input type="text" id="dlcurl" placeholder="粘贴 blackboard/activity 链接，含 id= 与 lottery_id=">
+        <button id="dlcgo">打开收藏集</button>
+      </div>
     </div>
     <!-- v5.7.0：一个 UP 可能有多个收藏集。这里列出来，点一下切换；只有一个时自动隐藏 -->
     <div class="dlclist" id="dlclist" hidden></div>
@@ -5676,6 +5737,31 @@ body.locked{overflow:hidden!important}
      用来让"只有一个收藏集"时也显示标签栏（否则添加成功看不到任何变化）。 */
   var DLC_USER_ADDED=false;
 
+  /* ===== v5.13.11 收藏集头部：作品名右边显示创作者昵称（可点跳主页）=====
+     数据来源：DLC_LIST 里对应条目的 ownerName / ownerMid（外层从 B站动态卡片 DOM 抓来的）。
+     用户要求：只要文字昵称，不要头像；昵称与作品名同一行。
+     拿不到昵称时整块隐藏（不占位、不显示"未知"）。 */
+  function renderDlcCreator(actId){
+    var box=$('#dlccreator'), nm=$('#dlcuname');
+    if(!box||!nm) return;
+    var item=null;
+    try{
+      for(var i=0;i<DLC_LIST.length;i++){
+        if(String(DLC_LIST[i].actId)===String(actId)){ item=DLC_LIST[i]; break; }
+      }
+    }catch(e){}
+    var name=(item&&String(item.ownerName||'').trim())?String(item.ownerName).trim():'';
+    var mid=(item&&String(item.ownerMid||'').trim())?String(item.ownerMid).trim():'';
+    if(!name && !mid){ box.hidden=true; nm.textContent=''; return; }
+    box.hidden=false;
+    nm.textContent = name || ('UP ' + mid);
+    box.title = name ? ('打开创作者主页：'+name) : '打开创作者主页';
+    box.onclick = function(e){
+      e.preventDefault(); e.stopPropagation();
+      if(mid) goAuthor(mid);
+    };
+  }
+
   function renderDlcChips(){
     var box=$('#dlclist');if(!box)return;
     /* v5.12.3：原来是「<=1 就整个隐藏」。但用户通过粘贴链接主动添加收藏集时，
@@ -5937,9 +6023,17 @@ body.locked{overflow:hidden!important}
     if(!actId||!lotteryId)return;
     DLC_CUR=String(actId);
     renderDlcChips();
+    renderDlcCreator(actId);   // v5.13.11：作品名右边显示创作者
     fetchDlc(String(actId),String(lotteryId),label);
   }
   function dlcsay(t){var e=$('#dlcname');if(e)e.textContent=t;}
+  /* v5.13.11：把格子里原本的「返回图文」「暂停」按钮重新摆位后，需要控制「返回图文」的显隐。
+     返回图文按钮已挪到状态行（紧跟暂停键），**只在收藏集视图里出现**（不在收藏集时没必要占位）。 */
+  function syncDlcBackBtn(){
+    var b=$('#dlcback');
+    if(!b)return;
+    b.hidden=!DLC_ACTIVE;
+  }
   function actDlcView(on){
     DLC_ACTIVE=!!on;
     var dv=$('#dlcview'),grid=$('#grid'),tail=$('#tail'),bar=$('.bar');
@@ -5948,6 +6042,7 @@ body.locked{overflow:hidden!important}
     if(tail)tail.style.display=on?'none':'';
     /* 隐藏原工具栏的多余部分：保留顶部 title，隐藏筛选栏 */
     if(bar)bar.style.display=on?'none':'';
+    syncDlcBackBtn();
   }
   /* ===== v5.12.3 恢复「粘贴收藏集链接」输入行 =====
      v5.6.0 曾把它改成"载入成功后收起、只在找不到/失败时才展开"，
@@ -5965,6 +6060,7 @@ body.locked{overflow:hidden!important}
     if(!window.opener){lgErr('dlc','没有 opener，无法经B站页面拉取收藏集',{actId:actId,lotteryId:lotteryId});return;}
     DLC_CUR=String(actId||'');
     renderDlcChips();
+    renderDlcCreator(actId);   // v5.13.11：作品名右边显示创作者
     dlcsay(label?('收藏集 · '+label):'收藏集 · 载入中…');
     dlcTogglePaste(false);   // 已确定要载入，先把粘贴行收起来（找不到时才需要它）
     var g=$('#dlcgrid');if(g)g.innerHTML='<div style="padding:20px;color:var(--mut)">正在拉取收藏集卡片…</div>';
@@ -7554,6 +7650,7 @@ body.locked{overflow:hidden!important}
         renderDlcChips();
       }
       renderDlc(d.name||'收藏集',DLC_ITEMS);
+      renderDlcCreator(DLC_CUR);   // v5.13.11：名字/创作者可能刚回填
       return;
     }
     if(d.type==='biliAggStatus'){
@@ -8672,6 +8769,28 @@ body.locked{overflow:hidden!important}
     }
     return '';
   }
+  /* ===== v5.13.11 从 B站页面 DOM 里取「创作者昵称」=====
+     背景：B站收藏集接口（x/vas/dlc_act/lottery_home_detail）**不返回创作者**，
+          实测返回字段只有 name（作品名）/ item_list / collect_list 等；
+          x/space/acc/info 未登录会被 -799 风控。
+     所以昵称只能从「收藏集链接所在的那张动态卡片」的 DOM 里抓。
+     用户明确要求：**不要头像，只要文字昵称**。 */
+  function creatorNameFromCardOf(node){
+    try{
+      var cur=node, up=0;
+      while(cur && up<12){
+        if(cur.querySelector){
+          var nm=cur.querySelector('.bili-dyn-title__text,[biliscope-userid]');
+          if(nm){
+            var t=String(nm.textContent||'').trim();
+            if(t && t.length<=40 && t.indexOf('投稿')<0 && t.indexOf('动态')<0) return t;
+          }
+        }
+        cur=cur.parentElement; up++;
+      }
+    }catch(e){}
+    return '';
+  }
   function cacheDlcLinks(){
     try{
       const key='bili_opus_agg_dlc_links';
@@ -8694,7 +8813,10 @@ body.locked{overflow:hidden!important}
         let mid = vm ? vm[1] : pageMid;
         if (!mid) mid = midFromCardOf(as[i]);
         const pair=m[1]+','+l[1];
-        if(!found.some(function(x){return x.pair===pair&&x.mid===mid;}))found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid});
+        /* v5.13.11：顺手抓创作者昵称（接口不返回，只能从卡片 DOM 取） */
+        const ownerNm=creatorNameFromCardOf(as[i]);
+        if(!found.some(function(x){return x.pair===pair&&x.mid===mid;}))
+          found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid,ownerName:ownerNm});
       }
       if(!found.length)return;   // 不覆盖已有缓存（动态滚走时found为空）
       let old={};try{old=JSON.parse(localStorage.getItem(key)||'{}');}catch(e){}
@@ -8859,5 +8981,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.10] 已加载。');
+  console.log('[B站图文聚合器 v5.13.11] 已加载。');
 })();
