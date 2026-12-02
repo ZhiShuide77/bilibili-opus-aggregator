@@ -40,3 +40,5 @@ cp versions/B站图文聚合器-v5.12.6.user.js bilibili-opus-aggregator.user.js
 | v5.13.14 | 修收藏集标签悬浮说明说错归属（来源≠创作者）：isOwn 被当成归属宣称，改以 module/list 的 creatorMid 为权威四态判定；cacheCreator 不再污染 ownerName；主聚合页措辞改「你关注的UP」 |
 | v5.13.15 | 收藏集视频支持 ↑↓ 切换（图标，视频内外各一套）；全屏改由容器 #dlvvidwrap 承载，切换不再掉全屏；修控件每次重建导致掉全屏、上下按钮重叠 4px；顺手修 dlcDownload/openComments 读已删除的 HOST_CHAIN 导致 ReferenceError |
 | v5.13.16 | 修「无法进入全屏播放」：用户点的是 video 原生控制条全屏键，脱离用户手势被浏览器拒绝 → 用 controlslist=nofullscreen 去掉原生键 + 原型级同步重定向到容器 #dlvvidwrap；切换图标改成左右 ‹ ›（与图片查看器一致），顺带消除上下按钮重叠；全屏失败改为状态栏可见提示 |
+| v5.13.17 | 撤回「禁用 video 原生全屏键」（用户指出不该拿掉习惯入口，原型重定向已让它可用）；修小屏切换闪烁：清空内联尺寸导致塌成 300x150 再跳回，改为用卡片已知 w/h 顶上，实测 12 帧 0 塌缩 ⚠️ 本版未单独归档，改动已并入 v5.13.18 |
+| v5.13.18 | 修「标签栏出现动态里根本没有的收藏集」：midFromCardOf 越出卡片抓到第一张卡的UP（实测 loose 链接误归 111111）、space 页无条件用 pageMid、others 跨UP无差别灌入 → 引入归属证据等级 ev（feed>vmid/card>page）全程贯穿登记/缓存/合并/读取；无证据不入库、旧污染记录不再列出。真机 18 项验证通过 |

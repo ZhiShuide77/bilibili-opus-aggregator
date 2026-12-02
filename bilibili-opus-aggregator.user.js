@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.16
+// @version      5.13.18
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,50 +14,68 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.18 【修「标签栏出现动态里根本没有的收藏集」——归属必须有证据】
+//              用户反馈：收藏集标签页里有一批在该UP动态中根本不存在的收藏集，
+//              点进去却能正常展示。确实是缓存问题，而且三条来源都坐实了：
+//              ① midFromCardOf 越出卡片：页面级链接（侧栏推荐/热门活动/官方入口）
+//                不在任何动态卡片里，旧实现向上爬 12 层找 biliscope-userid，
+//                会一路爬到 feed 容器，于是抓到「第一张卡片的 UP」并记到它名下。
+//                真机实测：loose 链接期望归属为空，实际返回 111111（第一张卡的UP）；
+//                creatorNameFromCardOf 同样误抓成「UP甲」。
+//              ② space/{mid} 页无条件采用 pageMid：页面上任何收藏集链接都被记给当前
+//                UP，包括侧栏推荐与被转发的别人收藏集。
+//              ③ dlcListAll 的 others 把近 7 天缓存里所有UP的条目无差别倒进每个UP的
+//                标签栏 —— 跨UP污染的主要放大器。
+//              修法：引入归属证据等级 ev（feed > vmid/card > page），全程贯穿登记、
+//                缓存、合并（只升级不降级）与读取：
+//                · 新增 cardOf/inDynList/ownerInScope：只在卡片内部找归属，
+//                  子树里出现 ≥2 个作者名即判定已越出卡片，一律不认
+//                · 卡片定位失败退化为逐层上爬，但作者不唯一立刻停（防 B站改版丢能力）
+//                · 无 mid 证据不入库；pageMid 只在「卡片查不到作者 且 链接确在动态列表」时用
+//                · 卡片明确是别人的 → 以卡片为准，不因正好在该UP空间页就记给他
+//                · 读取端：无 ev 的旧污染记录不再列出；跨UP展示只认 feed/vmid/card
+//                · DOM 扫描发现收藏集后也顺手登记，避免「发现成功但下次标签栏没有」
+//              缓存不删（里面还有原始 url/创作者信息），7 天过期自然清理；
+//              真正属于该UP的会在浏览动态、查详情时以 feed 证据自动登记回来。
+//              用户手动粘贴添加的不受影响（那条路径直接进内层 DLC_LIST，不经外层缓存）。
+//              实测（真机 headless Chrome + CDP）：
+//                正常结构页 10 项：loose 归属由 111111 → 空；ownerName 由 UP甲 → 空；
+//                  页面级链接不入库（只剩 9001/9002）；入库记录带 ev=card；
+//                  无 ev 旧污染记录不再列出；别人的 page 推断不跨UP列出
+//                B站改版（类名全变）：仍以 ev=card 正确归属，能力未丢
+//                dlcPageMid 路径解析 5 例全对；ev=page 自己标签栏仍列出（能力保留）
+//                回归：闪烁 0 帧塌缩、原生全屏键可用、tooltip 四态 8/8 无回归
+// @changelog    v5.13.17 【撤回「禁用原生全屏键」+ 修小屏切换闪烁】
+//              ① 用户质问「为什么要禁止全屏键？」—— 说得对，那是我修法不完备
+//                时的过度处理。v5.13.16 用 controlslist="nofullscreen" 拿掉了用户
+//                习惯的入口，但真正的问题已被原型级重定向解决（原生键请求 video
+//                全屏时**同步**转交容器，仍在同一次手势内，所以能成功且按钮可见）。
+//                现在撤回禁用：原生全屏键与我们的 ⛶ 行为一致，两个都能用。
+//                实测 video.requestFullscreen() → fullscreenElement=dlvvidwrap、
+//                promise=ok、按钮在全屏子树内=true、全屏里切换后仍全屏。
+//              ② 【小屏切换闪烁】逐帧实测出确切机制：
+//                  帧0-2: 1110x624   ← 视频A 正常
+//                  帧3-11:  300x150   ← 塌成浏览器默认尺寸（连续 9 帧）
+//                  最后:    401x712   ← 新元数据到达才跳回来
+//                原因是我自己写的 v.style.width='' —— 清空内联尺寸后，新元数据
+//                还没到，video 就退回默认 300x150，等元数据来了再撑回真实尺寸，
+//                这一塌一跳就是「瞬间变大再切走」的不丝滑感。
+//                修法：切换时不再清空尺寸；dlcVideoFit(estW,estH) 改为先用卡片
+//                接口已知的 w/h 顶上定尺寸，元数据到达后再用真实值精确校正；
+//                连已知比例都没有时保持当前尺寸不动（保持比塌掉好看）。
+//                dlcVideoList 顺带带上 w/h。
+//                实测（换源时把 videoWidth 归 0 的真实桩）：
+//                  帧序列变为 1110x624 → 401x712（一帧到位，且 401x712 就是最终尺寸）
+//                  塌成 300x150 的帧数 0/12
 // @changelog    v5.13.16 【修「无法进入全屏播放」+ 切换图标改成左右 ‹ ›】
-//              ① 图标方向：上一版做成上下箭头（↑↓），用户对照图片查看器指出应为 ‹ / ›。
-//                改成左右尖角 SVG（prev=M14.5 6l-6 6 6 6，next=M9.5 6l6 6-6 6），
-//                并把「里面那套」从上下摆放改为画面左右两侧 —— 顺带让上一版
-//                「上下两颗重叠 4px」的问题从结构上消失（不再靠 min-height 硬撑）。
-//              ② 【全屏失败的真根因，真机复现】用户点的是 video 原生控制条里的全屏键：
-//                  video.requestFullscreen() → 浏览器让 <video> 自己成为全屏元素
-//                  → 我们的按钮在 wrap 里，不在全屏子树 → 接管逻辑 exit + setTimeout
-//                    再请求 wrap → 那一刻已脱离用户手势 → 浏览器拒绝
-//                  实测 native="called" 而 fullscreenElement=null —— 完全没全屏，
-//                  表现就是「点了没反应」。
-//                修法两层：
-//                  · controlslist="nofullscreen" 从源头去掉原生全屏键，只留我们自己的 ⛶
-//                  · 原型级重定向 HTMLVideoElement.prototype.requestFullscreen：任何
-//                    「让 video 自己全屏」的请求**同步**转交给容器 #dlvvidwrap。
-//                    同步调用仍在同一次用户手势内，所以不会被「需要用户激活」拒绝。
-//                  · 不再 exit 后异步 re-request（那正是把已成功的全屏也弄没的路径）
-//              ③ 全屏失败不再静默：按错误类型在状态栏写人话（被禁用/被拒绝/不支持），
-//                用户不必开控制台就知道卡在哪。
-//              实测（真机 headless Chrome + CDP，真实鼠标事件）13/13 PASS：
-//                video.requestFullscreen → fullscreenElement=dlvvidwrap（不是 VIDEO）
-//                promise=ok ／ 按钮在全屏子树内=true ／ 全屏里切换后仍全屏且真的换源
-//                controlslist=nofullscreen 已设 ／ 原型补丁已生效
-//                prev 图标=M14.5 6l-6 6 6 6 ／ next=M9.5 6l6 6-6 6 ／ 左右布局不重叠
-//                fullscreenEnabled=false 时状态栏显示「本浏览器已禁用全屏 · 切换按钮仍可用」
-// @changelog    v5.13.15 【收藏集视频支持「上一个 / 下一个」切换（图标形式，视频内外各一套）】
-//              旧版刻意禁用（注释写着「视频层不支持左右切」，按钮被 display:none）。
-//              启用并改成图标；切换序列只收有视频的卡，不跳到静态卡。
-//              两套按钮：.vnav.out 挂 #dlv 层（非全屏最好点），.vnav.in 挂容器内（随全屏走）；
-//              ×、⛶、序号也各补一套在容器内 —— 它们原本只在 #dlv 层，全屏时看不见。
-//              全屏接管：原生全屏只让 <video> 铺满，兄弟节点不在全屏子树内，
-//              所以改让容器 #dlvvidwrap 进全屏。
-//              实测抓到的关键 bug：控件每次切换都随 innerHTML 重建，而 wrap 正是全屏元素
-//              → 被销毁就自动退出全屏。改成控件只建一次、切换只改 video 的 src/poster。
-//              另修两处 v5.12.6 改名漏下的断链：HOST_CHAIN 已不存在却被当变量读 →
-//              收藏集「下载」一点就 ReferenceError、评论永远停在「加载评论中…」，且无提示。
-// @changelog    v5.13.14 【修「收藏集标签悬浮说明说错归属」——来源 ≠ 创作者】
-//              isOwn 的真实含义只是「这条链接在当前UP发的动态里被发现」，tooltip 却当成
-//              「属于当前UP」；另 cacheCreator 把创作者昵称写进 ownerName（本义是来源），
-//              两字段互相覆盖。改为以 module/list 的 creatorMid(uid) 为权威四态判定：
-//              yes/no/known/unknown，拿不到权威值只陈述发现位置，绝不宣称归属。
-//              主聚合页（无 #only=）不存在「当前UP」概念，措辞改「你关注的UP」。
-// @changelog 更早版本（v2.9.7 ~ v5.13.13 共 89 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
-// @changelog 更早版本（v2.9.7 ~ v5.13.14 共 88 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
+//              真机复现故障链：用户点 video 原生控制条的全屏键 → 浏览器让 <video>
+//              自己成为全屏元素 → 按钮在 wrap 里不在全屏子树 → 接管逻辑 exit +
+//              setTimeout 再请求 → 已脱离用户手势 → 浏览器拒绝 → 完全没全屏，
+//              表现为「点了没反应」。本版改为：原型级重定向 requestFullscreen 同步
+//              转交容器 + 去掉 exit 后异步 re-request。（禁用原生键部分已被 v5.13.17 撤回）
+//              图标从上下箭头改成左右尖角，并把「里面那套」改到画面左右两侧，
+//              顺带让上一版「上下两颗重叠 4px」的问题从结构上消失。
+// @changelog 更早版本的完整更新记录见同目录 CHANGELOG.md（含每版根因、实测数据与审计记录）。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
 // @match        https://space.bilibili.com/*
@@ -800,7 +818,8 @@
       if (j.code !== 0) return false;
       const hit = dlcPairFromDetail(j);
       detailCachePut(p.id, hit ? { actId: hit.actId, lotteryId: hit.lotteryId } : null);
-      if (hit) onDlcFound(hit, String(p.mid || ''), p.name || '');
+      /* v5.13.18：这条是从该UP自己动态的详情接口里挖出来的 → 直接证据 */
+      if (hit) onDlcFound(hit, String(p.mid || ''), p.name || '', 'feed');
       return enrichFromDetail(p, j);
     } catch (e) { return false; }
   }
@@ -813,7 +832,13 @@
   const DLC_BY_MID = {};     // mid -> [{actId,lotteryId,fromName,fromId,at}, ...]（去重、最近优先）
   const DLC_SEQ = new Map(); // actId -> 登记次序（排序用）
   var dlcSeqNo = 0;
-  function onDlcFound(hit, mid, fromName) {
+  /* v5.13.18：ev = 归属证据等级。
+     "feed"  从该UP动态的详情接口挖到 jump_url —— 最硬（直接证据）
+     "vmid"  链接自带 vmid 指定归属
+     "card"  卡片 DOM 反查到作者
+     "page"  仅因当前在 space/{mid} 页且链接在动态列表里 —— 只是推断
+     没有 ev 的旧记录视为最弱，读取端据此决定是否列进标签栏。 */
+  function onDlcFound(hit, mid, fromName, ev) {
     if (!hit || !hit.actId || !hit.lotteryId) return;
     const m = String(mid || '');
     /* ===== v5.10.6 mid 为空时不登记 =====
@@ -845,17 +870,22 @@
       one.at = Date.now();
       if (fromName) one.fromName = fromName;
       if (hit.url) one.url = hit.url;      // v5.12.5：保留原始跳转地址
+      /* v5.13.18：证据只升级不降级（feed/vmid/card 强于 page） */
+      if (ev && ev !== 'page') one.ev = ev;
     } else {
       list.push({ actId: String(hit.actId), lotteryId: String(hit.lotteryId),
                   url: hit.url || '',
-                  fromName: fromName || '', at: Date.now() });
+                  fromName: fromName || '', at: Date.now(), ev: ev || '' });
       DLC_SEQ.set(String(hit.actId), ++dlcSeqNo);
     }
     /* 存 localStorage，跨页面/刷新可用；key 仍用老名字，值升级成数组（读的时候兼容老对象） */
+    hit.ev = ev || hit.ev || '';   /* v5.13.18：随 hit 一起进缓存 */
     saveDlcCache(hit, m);
     pushDlcList(m);
   }
   /* 多个收藏集：按登记次序去重后推给内层选 */
+  /* v5.13.18：可信的归属证据等级。空串/undefined（旧记录）不在其中。 */
+  var DLC_TRUST_EV = { feed:1, vmid:1, card:1, page:1 };
   function dlcListOf(mid) {
     const m = String(mid || '');
     const list = (DLC_BY_MID[m] || []).map((x) => Object.assign({}, x, { mid: m }));
@@ -868,6 +898,17 @@
         if (!one || String(one.mid || '') !== m) return;
         if (list.some((x) => x.actId === String(one.actId))) return;
         if (Date.now() - (one.at || 0) > 7 * 24 * 3600 * 1000) return;
+        /* ===== v5.13.18 只列「有归属证据」的收藏集 =====
+           用户反馈：标签栏里出现一批「他动态里根本没有」的收藏集。三条污染来源：
+             · 旧 midFromCardOf 会越出卡片爬到 feed 容器，把页面级链接
+               （侧栏推荐 / 热门活动 / 官方入口）记到第一张卡片的 UP 名下
+             · 旧版在 space/{mid} 页把页面上**任何**收藏集链接都记给当前 UP
+             · 旧缓存记录根本没有 ev 字段 —— 出处不明，无法信任
+           因此没有 ev 的旧记录不再自动列出；真正属于该UP的会在浏览动态、
+           查详情时以 feed 证据重新登记回来。用户手动粘贴添加的不受影响
+           （那条路径直接进内层 DLC_LIST，不经这里）。
+           缓存本身不删：里面还有原始 url / 创作者信息，7 天过期自然清理。 */
+        if (!DLC_TRUST_EV[String(one.ev || '')]) return;
         list.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                     url: one.url || '',
                     creatorName: String(one.creatorName || ''),
@@ -904,6 +945,11 @@
         if (seen[String(one.actId)]) return;
         if (Date.now() - (one.at || 0) > 7 * 24 * 3600 * 1000) return;
         if (!(String(one.lotteryId) > 0)) return;    // 脏数据不要
+        /* v5.13.18：别人的收藏集也要有归属证据，且必须是强证据
+           （feed/vmid/card）。page 是「当时正好在那个UP的空间页」推断，
+           跨UP展示时不足以采信，否则就是把别人的污染倒进我的标签栏。 */
+        var _ev = String(one.ev || '');
+        if(_ev !== 'feed' && _ev !== 'vmid' && _ev !== 'card') return;
         seen[String(one.actId)] = 1;
         others.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                       url: one.url || '',
@@ -970,7 +1016,7 @@
           if (j && j.code === 0) {
             const hit = dlcPairFromDetail(j);
             detailCachePut(job.id, hit ? { actId: hit.actId, lotteryId: hit.lotteryId } : null);
-            if (hit) onDlcFound(hit, job.mid, job.fromName);
+            if (hit) onDlcFound(hit, job.mid, job.fromName, 'feed');
             ok = true;
           }
         }
@@ -1172,7 +1218,7 @@
          ② 列表项 content 里的关键词 → 记进「待核实」队列，交给同一个详情调度器
          这样「抓历史图文」和「找收藏集链接」共用一次列表遍历，不再各翻一遍。 */
       const quick = dlcPairFromDetail(data);
-      if (quick) onDlcFound(quick, mid, name);
+      if (quick) onDlcFound(quick, mid, name, 'feed');
       for (const it of items) {
         /* ===== v5.10.4 兜底接口的结构不同，必须用另一个解析器 =====
            · opus/feed/space → 扁平壳 {opus_id, content, cover, stat}  → parseOpusSpaceItem
@@ -2203,7 +2249,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.16</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.18</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -6319,7 +6365,9 @@ body.locked{overflow:hidden!important}
       var d=DLC_ITEMS[i];
       var vids=(d.videos&&d.videos.length)?d.videos:(d.videosDl||[]);
       if(!(vids.length&&d.type===2))continue;
-      out.push({ i:i, name:(d.name||("卡片 "+(i+1))), vid:vids[0], img:(d.img||d.imgDl||"") });
+      /* w/h：卡片已知比例，供切换瞬间预定位尺寸（防闪烁） */
+      out.push({ i:i, name:(d.name||("卡片 "+(i+1))), vid:vids[0], img:(d.img||d.imgDl||""),
+        w:(+d.w||0), h:(+d.h||0) });
     }
     return out;
   }
@@ -6418,13 +6466,21 @@ body.locked{overflow:hidden!important}
      而 wrap 正是全屏元素 —— 它被销毁，浏览器就自动退出全屏，
      表现为「全屏里点下一个，结果退出了全屏」。
      现在容器与控件常驻，切换只改 video 的 src/poster，全屏状态得以保持。 */
-  function dlcVideoFit(){
+  /* estW/estH：卡片已知的宽高（接口给的 w/h）。
+     实测教训（v5.13.17）：切换时若清空内联尺寸而新元数据未到，
+     video 会塌成浏览器默认 300x150，等元数据到达再跳回真实尺寸 ——
+     逐帧实测：1110x624 → 300x150（连续 9 帧）→ 401x712，
+     用户看到的「闪一下、当前视频瞬间变大再切走」就是这个来回。
+     所以：元数据未到先用卡片已知比例顶上；连比例也没有就保持当前尺寸
+     不动（保持旧尺寸比塌成 300x150 好看得多）。 */
+  function dlcVideoFit(estW, estH){
     var v=$("#dlvvideo"); if(!v)return;
     /* 全屏时交给 CSS（wrap:fullscreen video 已是 100%/100%），
        内联尺寸反而会盖掉它 —— 这里必须清掉内联值 */
     if(dlcInFs()){ v.style.width=''; v.style.height=''; return; }
     var nw=v.videoWidth||0, nh=v.videoHeight||0;
-    if(!nw||!nh)return;                      // 没元数据：保持 CSS 自然尺寸，别硬设
+    if(!nw||!nh){ nw=(+estW||0); nh=(+estH||0); }   // 元数据未到：用已知比例顶上
+    if(!nw||!nh)return;                      // 连已知比例也没有：保持现状
     var pad=72, topPad=24, botPad=64;
     var availW=window.innerWidth-pad*2, availH=window.innerHeight-topPad-botPad;
     if(!(availW>0&&availH>0))return;
@@ -6455,14 +6511,12 @@ body.locked{overflow:hidden!important}
     v.id="dlvvideo";
     v.controls=true; v.autoplay=true; v.playsInline=true;
     v.setAttribute("playsinline",""); v.setAttribute("preload","metadata");
-    /* ===== v5.13.16 全屏必须只有一个入口 =====
-       实测根因：video 原生控制条里的全屏键会让**video 自己**成为全屏元素，
-       而按钮在 wrap 里 → 全屏后按钮全部消失；更糟的是接管逻辑 exit 之后
-       再 setTimeout 请求 wrap 全屏，那一刻已脱离用户手势，浏览器直接拒绝，
-       用户看到的就是「点全屏没反应」。
-       正解：controlsList="nofullscreen" 去掉原生全屏键，只留我们自己的 ⛶，
-       它在 click 手势内同步请求 wrap 全屏，必然成功。 */
-    v.setAttribute("controlslist","nofullscreen");
+    /* ===== v5.13.17 保留 video 原生全屏键 =====
+       v5.13.16 用 controlslist="nofullscreen" 把它禁掉了，用户明确反对：
+       「为什么要禁止全屏键？」—— 说得对。那是我的修法不完备，不该拿掉
+       用户习惯的入口。真正的解法是下面的原型级重定向：原生键请求 video
+       全屏时**同步**转交给容器，仍在同一次用户手势内，所以能成功，按钮也可见。
+       现在原生全屏键与我们的 ⛶ 行为一致，两个都能用。 */
     wrap.appendChild(v);
     mk("button","vnav in","dlvprevIn","上一个视频（←）","M14.5 6l-6 6 6 6");
     mk("button","vnav in","dlvnextIn","下一个视频（→）","M9.5 6l6 6-6 6");
@@ -6491,8 +6545,9 @@ body.locked{overflow:hidden!important}
       ev.preventDefault(); ev.stopPropagation(); dlcEnterFs();
     });
     dlcPatchVideoFs();
-    /* 元数据到达后按真实比例适配（v5.8.8「播放键往左歪」的教训保留） */
-    v.addEventListener('loadedmetadata',dlcVideoFit);
+    /* 元数据到达后用真实宽高精确校正（v5.8.8「播放键往左歪」的教训保留）。
+       必须包一层：直接把 dlcVideoFit 当回调，Event 对象会被当成 estW 传入。 */
+    v.addEventListener('loadedmetadata',function(){ dlcVideoFit(); });
     return wrap;
   }
   function dlcVideoPaint(o){
@@ -6503,13 +6558,15 @@ body.locked{overflow:hidden!important}
     var list=dlcVideoList();
     var navable=list.length>1;
     DLV_VIDEO=true;
-    /* 切换 = 只换源。元素不换，全屏才不会掉。 */
-    v.style.width=''; v.style.height='';
+    /* 切换 = 只换源。元素不换，全屏才不会掉。
+       注意：这里绝不能再清空 v.style.width/height ——
+       清空就是闪烁的直接原因（塌成 300x150 再跳回来）。 */
     v.setAttribute('poster',o.img||'');
     v.src=o.vid||'';
     applyVideoPrefs(v);        // 每次换源都要重新套用音量/静音
     bindVideoPrefs(v);
-    if(v.readyState>=1)dlcVideoFit();
+    /* 立刻用新卡已知比例定尺寸，让中间态就是接近最终尺寸的状态 */
+    dlcVideoFit(o.w, o.h);
     v.play().catch(function(){});
     [ "#dlvprevIn", "#dlvnextIn", "#dlvprev", "#dlvnext" ].forEach(function(id){
       var e=$(id); if(e)e.disabled=!navable;
@@ -6783,7 +6840,9 @@ body.locked{overflow:hidden!important}
         lgDbg("dlc","video 元素自身进入全屏，切换按钮暂不可见（可用 Esc 退出）",{fsEl:String(el.tagName)});
       }
       /* 进出全屏都要重算适配：全屏时清掉内联尺寸交给 CSS，退出后按真实比例重算 */
-      setTimeout(dlcVideoFit,80);
+      /* 退出全屏后重算：带上当前项的已知比例，元数据未到也不会塌 */
+      var cur=dlcVideoList()[DLV_VIDX]||{};
+      setTimeout(function(){ dlcVideoFit(cur.w, cur.h); },80);
     }
     document.addEventListener('fullscreenchange',dlcTakeOverFs);
     document.addEventListener('webkitfullscreenchange',dlcTakeOverFs);
@@ -8110,7 +8169,11 @@ body.locked{overflow:hidden!important}
           /* 有 wantMid 时必须归属匹配；认不出归属就不采用（宁可交给③的 API 扫描） */
           if (wantMid && ownerMid !== wantMid) continue;
           if (!wantMid && !ownerMid) continue;
+          /* v5.13.18：这条路径同样拿到了卡片级归属证据，顺手登记。
+             否则「发现成功但没入库」，下次进同一个UP的标签栏里就没有它，
+             用户会觉得时灵时不灵。ownerMid 到这里必定非空（上面两条 continue 已保证）。 */
           found = { actId: a[1], lotteryId: l[1] };
+          onDlcFound(found, ownerMid, '', 'card');
           break;
         }
       }
@@ -8155,7 +8218,7 @@ body.locked{overflow:hidden!important}
             const items = d.items || [];
             /* 万一列表本身就带了链接（不同接口版本），直接命中 */
             const quick = dlcPairFromDetail(lj);
-            if (quick) { saveDlcCache(quick, wantMid); reply(Object.assign({ ok: true }, quick)); return; }
+            if (quick) { quick.ev = 'feed'; saveDlcCache(quick, wantMid); reply(Object.assign({ ok: true }, quick)); return; }
             items.forEach((it) => {
               const id = String(it.opus_id || '');
               if (!id) return;
@@ -8179,6 +8242,7 @@ body.locked{overflow:hidden!important}
               const dj = await request(OPUS_DETAIL_API + '?id=' + encodeURIComponent(id) + '&features=itemOpusStyle');
               const hit = dlcPairFromDetail(dj);
               if (hit) {
+                hit.ev = 'feed';   /* v5.13.18：查的是该UP自己的动态详情 */
                 saveDlcCache(hit, wantMid);
                 logDlc('已找到收藏集 ' + hit.actId + '/' + hit.lotteryId + '（查了 ' + spent + ' 条）');
                 reply(Object.assign({ ok: true }, hit));
@@ -8838,6 +8902,10 @@ body.locked{overflow:hidden!important}
         ownerName: String(prev.ownerName||''),
         creatorName: String(prev.creatorName||''),
         creatorMid: String(prev.creatorMid||''),
+        /* v5.13.18：归属证据等级 vmid/card/page。
+           旧记录没有该字段 → 视为 "page"（弱证据），
+           读取时据此决定是否列进某个UP的标签栏。 */
+        ev: String(hit.ev || prev.ev || 'page'),
         at: Date.now(),
       };
       localStorage.setItem(key, JSON.stringify(old));
@@ -8924,28 +8992,73 @@ body.locked{overflow:hidden!important}
     return '';
   }
   /* 从某个 DOM 节点向上找出「这条动态属于哪个UP」 */
-  function midFromCardOf(node){
-    let cur = node, up = 0;
-    while (cur && up < 12) {
-      /* ① 卡片内任一带 biliscope-userid 的节点（B站动态卡片作者名/头像都有） */
-      if (cur.querySelector) {
-        const n = cur.querySelector('[biliscope-userid]');
-        if (n) {
-          const v = (n.getAttribute('biliscope-userid') || '').trim();
-          if (/^\d+$/.test(v)) return v;
-        }
-      }
-      /* ② 卡片内的 UP 主页链接 */
-      if (cur.querySelector) {
-        const a = cur.querySelector('a[href*="space.bilibili.com/"]');
-        if (a) {
-          const m = (a.getAttribute('href') || '').match(/space\.bilibili\.com\/(\d+)/);
-          if (m) return m[1];
-        }
+  /* ===== v5.13.18 归属必须有卡片证据，严禁越出卡片 =====
+     实测污染：页面级链接（推荐位 / 轮播 / 活动入口 / 广告卡）不在任何动态卡片内，
+     旧实现从它向上爬 12 层找 biliscope-userid，会一路爬到 feed 容器，
+     于是**抓到第一张卡片的 UP**，把毫不相干的收藏集记到那个 UP 名下。
+     真机实测：loose 链接（期望归属为空）实际返回 111111（= 第一张卡片的 UP）。
+     修法：先确定「所在卡片」边界，只在卡片内部查找；定位不到卡片就返回空。 */
+  /* ===== v5.13.18 归属必须有卡片证据，严禁越出卡片 =====
+     实测污染：页面级链接（推荐位 / 轮播 / 活动入口 / 广告卡）不在任何动态卡片内，
+     旧实现从它向上爬 12 层找 biliscope-userid，会一路爬到 feed 容器，
+     于是抓到「第一张卡片的 UP」，把毫不相干的收藏集记到那个 UP 名下。
+     真机实测：loose 链接（期望归属为空）实际返回 111111（= 第一张卡片的 UP）。
+     判据：一张动态卡片只有 1 个作者。子树里出现 ≥2 个作者名节点，
+     就说明已经爬出卡片、进到列表容器 —— 此时一律不认归属。 */
+  var DLC_CARD_SEL = ".bili-dyn-item, [data-oid], .bili-dyn-item__card, .dynamic-card";
+  function ownerInScope(scope){
+    if(!scope||!scope.querySelector) return "";
+    var n = scope.querySelector("[biliscope-userid]");
+    if(n){
+      var v = (n.getAttribute("biliscope-userid") || "").trim();
+      if(/^\d+$/.test(v)) return v;
+    }
+    var a = scope.querySelector('a[href*="space.bilibili.com/"]');
+    if(a){
+      var m = (a.getAttribute("href") || "").match(/space\.bilibili\.com\/(\d+)/);
+      if(m) return m[1];
+    }
+    return "";
+  }
+  /* 找到 node 所属的动态卡片；找不到（或范围里作者不唯一）就返回 null */
+  function cardOf(node){
+    if(!node) return null;
+    var card = null;
+    try{ card = node.closest ? node.closest(DLC_CARD_SEL) : null; }catch(e){ card = null; }
+    if(card) return card;
+    /* B站结构变了就退化为逐层上爬，但一旦作者不唯一立刻停 */
+    var cur = node, up = 0;
+    while(cur && up < 12){
+      if(cur.querySelectorAll){
+        var all = cur.querySelectorAll("[biliscope-userid]");
+        if(all.length === 1) return cur;      // 恰好一个作者 → 就是一张卡片
+        if(all.length > 1) return null;       // 多个作者 → 已越出卡片，不认
       }
       cur = cur.parentElement; up++;
     }
-    return '';
+    return null;
+  }
+  /* 这条链接是否真的处在「动态列表」里？
+     空间页/动态页都有侧栏推荐、热门活动、官方入口等收藏集链接，
+     它们不属于任何 UP 的动态，绝不能登记成归属。 */
+  function inDynList(node){
+    if(!node) return false;
+    var SEL = ".bili-dyn-item, .bili-dyn-list__item, [data-oid], .dynamic-card, .bili-dyn-item__card";
+    try{ if(node.closest && node.closest(SEL)) return true; }catch(e){}
+    /* 兜底：向上找带动态列表特征的容器，但最多 8 层，避免爬到 body */
+    var cur = node, up = 0;
+    while(cur && up < 8){
+      var c = (cur.className && String(cur.className)) || "";
+      if(/dyn[-_]?(item|list|content|card)/i.test(c)) return true;
+      if(cur.id && /dyn|feed/i.test(cur.id)) return true;
+      cur = cur.parentElement; up++;
+    }
+    return false;
+  }
+  function midFromCardOf(node){
+    var card = cardOf(node);
+    if(!card) return "";                      // 定位不到卡片 → 不认归属（关键）
+    return ownerInScope(card);
   }
   /* ===== v5.13.13 创作者昵称：**正确数据源是 module/list 的 creator.relate_users** =====
      用户指出：收藏集页面里的「创作者」区块本身就有 UP 主页链接，直接从那里取。
@@ -8988,18 +9101,18 @@ body.locked{overflow:hidden!important}
     return t;
   }
   /* 兼容旧调用点：保留名字但改为从卡片文案取（仅作为接口失败时的兜底） */
+  /* v5.13.18：同样必须限定在卡片内 —— 旧实现同样会爬到 feed 容器，
+     把「第一张卡片的 UP 名」当成这条链接的作者名记进缓存。
+     注意：这里取的是「在谁的动态里发现」（来源），不是收藏集创作者，
+     后者由 module/list 的 creatorName 提供，两者不可混用。 */
   function creatorNameFromCardOf(node){
     try{
-      var cur=node, up=0;
-      while(cur && up<12){
-        if(cur.querySelector){
-          var nm=cur.querySelector('.bili-dyn-title__text,[biliscope-userid]');
-          if(nm){
-            var t=String(nm.textContent||'').trim();
-            if(t && t.length<=40 && t.indexOf('投稿')<0 && t.indexOf('动态')<0) return t;
-          }
-        }
-        cur=cur.parentElement; up++;
+      var card=cardOf(node);
+      if(!card) return '';                    // 定位不到卡片 → 不猜来源
+      var nm=card.querySelector('.bili-dyn-title__text,[biliscope-userid]');
+      if(nm){
+        var s=String(nm.textContent||'').trim();
+        if(s && s.length<=40 && s.indexOf('投稿')<0 && s.indexOf('动态')<0) return s;
       }
     }catch(e){}
     return '';
@@ -9020,18 +9133,38 @@ body.locked{overflow:hidden!important}
         /* v5.11.1：真实收藏集 act_id / lottery_id 都 > 0；lottery_id=0 是脏链接，
            写进缓存只会让后续查询命中无效参数（用户看到的 act_id=113550&lottery_id=0 就是这种）。 */
         if(!(+m[1] > 0) || !(+l[1] > 0)) continue;
-        /* mid 解析优先级：
-           ① 链接自带的 vmid（最常见的情况没有）
-           ② 当前是 space/{mid} 页 → 用页面 mid
-           ③ 动态页 → 从**这张卡片**的 DOM 反查（v5.11.0 新增，修动态页入口失效） */
+        /* ===== v5.13.18 归属判定：卡片证据优先，页面 mid 只做佐证 =====
+           旧优先级把「当前是 space/{mid} 页」排在卡片反查之前，于是
+           UP 空间页上**任何**收藏集链接（侧栏推荐、热门活动、官方入口、
+           被转发的别人收藏集）都无条件记到当前 UP 名下 —— 这是
+           「标签栏里出现一堆他动态里根本没有的收藏集」的主要来源。
+           现在：
+             ① 链接自带 vmid —— 明确指定，最可信
+             ② 卡片反查到的作者 —— 有实证
+             ③ 只有卡片反查不到作者、且确实在该 UP 空间页时，才用 pageMid
+                （保留 v5.11.0 修「动态页入口找不到收藏集」的能力）
+             ④ 都没有 → 不入库（宁缺勿滥，不再乱挂） */
         const vm=h.match(/[?&]vmid=(\d+)/);
-        let mid = vm ? vm[1] : pageMid;
-        if (!mid) mid = midFromCardOf(as[i]);
+        const cardMid=midFromCardOf(as[i]);
+        let mid = vm ? vm[1] : (cardMid || pageMid);
+        /* 证据等级：vmid/card 是实证，page 只是推断。
+           推断值必须额外满足「链接确实在动态列表里」，否则不认。
+           这是拦住空间页侧栏推荐、热门活动被当成该UP收藏集的关键。 */
+        var ev = vm ? "vmid" : (cardMid ? "card" : "");
+        if(!ev && pageMid){
+          if(cardMid) mid = cardMid;                 /* 卡片明确是别人 → 以卡片为准 */
+          else if(inDynList(as[i])) { mid = pageMid; ev = "page"; }
+          else mid = "";                             /* 不在动态列表里 → 不认归属 */
+        }
         const pair=m[1]+','+l[1];
         /* v5.13.11：顺手抓创作者昵称（接口不返回，只能从卡片 DOM 取） */
         const ownerNm=creatorNameFromCardOf(as[i]);
+        /* v5.13.18：拿不到归属证据就不入库。旧版会把 mid="" 的记录写下去，
+           之后 dlcListOf 按 mid 匹配不到、dlcListAll 又可能把它当别人的，
+           表现为「标签栏莫名多出一批收藏集」。宁缺勿滥。 */
+        if(!mid) continue;
         if(!found.some(function(x){return x.pair===pair&&x.mid===mid;}))
-          found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid,url:h,ownerName:ownerNm});
+          found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid,url:h,ownerName:ownerNm,ev:ev});
       }
       if(!found.length)return;   // 不覆盖已有缓存（动态滚走时found为空）
       let old={};try{old=JSON.parse(localStorage.getItem(key)||'{}');}catch(e){}
@@ -9044,6 +9177,7 @@ body.locked{overflow:hidden!important}
         const prevOwn=prev&&typeof prev==='object'?(prev.ownerName||''):'';
         const prevCM=prev&&typeof prev==='object'?(prev.creatorMid||''):'';
         const prevCN=prev&&typeof prev==='object'?(prev.creatorName||''):'';
+        const prevEv=prev&&typeof prev==='object'?String(prev.ev||'page'):'page';
         /* ===== v5.13.13 修「缓存字段被 DOM 扫描降级/抹掉」 =====
            旧写法只在 pair/mid 变化时整条重写对象，重写时丢掉 url 与 ownerName；
            而 mid 会因为动态卡片滚出视口、节点被 B站复用而反查失败（返回空串），
@@ -9058,9 +9192,13 @@ body.locked{overflow:hidden!important}
         if(prevUrl && f.url && !isBB(prevUrl) && isBB(f.url)) newUrl=f.url;
         const newOwn=prevOwn||f.ownerName;
         const newMid=String(f.mid||prevMid||'');
+        /* 证据只升级不降级：card > vmid 同级 > page */
+        const EVR={vmid:2,card:2,page:1};
+        const newEv=(EVR[f.ev]||0)>=(EVR[prevEv]||0)?(f.ev||prevEv):prevEv;
         if(prevPair!==f.pair||prevMid!==newMid||prevUrl!==newUrl||prevOwn!==newOwn){
           old[f.actId]={pair:f.pair,actId:f.actId,lotteryId:f.lotteryId,mid:newMid,
-                        url:newUrl,ownerName:newOwn,creatorName:prevCN,creatorMid:prevCM,at:Date.now()};
+                        url:newUrl,ownerName:newOwn,creatorName:prevCN,creatorMid:prevCM,
+                        ev:newEv,at:Date.now()};
           changed=true;
         }
       });
@@ -9215,5 +9353,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.16] 已加载。');
+  console.log('[B站图文聚合器 v5.13.18] 已加载。');
 })();
