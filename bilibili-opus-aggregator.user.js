@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.14
+// @version      5.13.15
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,63 +14,50 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.15 【收藏集视频支持「上一个 / 下一个」切换（图标形式，视频内外各一套）】
+//              用户要求：切换按钮做成图标，且「视频里面和视频外分别要有」——
+//                因为全屏时视频外的东西看不见。
+//              ① 旧版是刻意禁用的（注释写着「视频层不支持左右切」，按钮被 display:none），
+//                现在启用并改成上下箭头图标；切换序列只收「有视频的卡」，
+//                不会跳到静态卡（那会把图片渲染进视频层）。
+//              ② 两套按钮：.vnav.out 挂 #dlv 层（非全屏最好点、不被原生控制条挡），
+//                .vnav.in 挂 #dlvvidwrap 内（随容器进全屏）。×、⛶、序号同样补一套在容器内。
+//              ③ 全屏接管：原生全屏只让 <video> 自己铺满，它的兄弟节点（包括里面那套
+//                按钮）会全部不可见。所以拦住 video 自身全屏，改让**容器** #dlvvidwrap
+//                进全屏；并监听 fullscreenchange 纠正 + 重算适配。
+//              ④ 【实测出来的关键 bug】控件原先每次切换都随 innerHTML 重建 —— 而 wrap
+//                正是全屏元素，它被销毁浏览器就自动退出全屏，表现为「全屏里点下一个，
+//                结果退出全屏」。改成控件只建一次、切换只改 video 的 src/poster。
+//              ⑤ 布局细节：min-height:260 + 上下按钮按 max(16px,10%)/max(76px,10%) 定位。
+//                实测旧写法（top:16/bottom:76）在最小高度下两颗按钮重叠 4px，
+//                点「上一个」实际命中「下一个」。只有一部视频时四颗按钮 disabled 且不显序号。
+//              ⑥ 顺手修两处 v5.12.6 改名漏下的断链：HOST_CHAIN 已不存在却被当变量读，
+//                直接 ReferenceError —— 收藏集「下载」一点就崩、评论永远停在「加载评论中…」，
+//                且两处都无任何提示。改成实时 hostChain()。
+//              ⑦ 收藏集清单守卫不再静默丢弃：mid 与本页作用域不符时 lgErr 记原因。
+//              实测（真机 headless Chrome + CDP，4 视频卡 + 真实鼠标点击）：
+//                · 全屏元素=dlvvidwrap；里面 4 个控件 inFsSubtree 全 true；外面 2 个 false
+//                · 全屏里点 nextIn → src 变 clip2 且**仍在全屏**
+//                · Esc 只退全屏不关层；按钮不重叠、命中测试=自身；单视频时全 disabled
+//                · 评论/下载无 ReferenceError；静态卡仍走 #cover；tooltip 四态 9/9 无回归
 // @changelog    v5.13.14 【修「收藏集标签悬浮说明说错归属」——来源 ≠ 创作者】
-//              用户实测：当前UP=沐霂是MUMU呀，正在看的收藏集「恋爱猫词」创作者其实是
-//                花园Serena，chip 悬浮却写「属于当前UP」。
-//              根因是语义混用（不是文案笔误）：isOwn 的真实含义只是「这条链接是在
-//                当前UP发的动态里发现的」（缓存 mid 由卡片 DOM 反查），而 tooltip
-//                把它当成「这个收藏集属于当前UP」来说。转发/合集动态里发现的往往是
-//                别人的收藏集，于是必然误报。
-//              另有一处我自己埋的字段冲突：cacheCreator 把**权威创作者**昵称写进了
-//                ownerName，而 ownerName 本义是「在谁的动态里发现」（来源/转发者），
-//                两者互相覆盖 → 「来自 xxx」说的其实不是来源。
-//              修法：
-//                · cacheCreator 改写 creatorName，ownerName 回归「来源」本义；
-//                  saveDlcCache / cacheDlcLinks 的不降级合并一并保住 creatorName。
-//                · 内层归属改四态判定，以 module/list 的 creatorMid(uid) 为权威：
-//                    yes    创作者 == 当前UP  → 「创作者就是当前UP」
-//                    no     创作者 != 当前UP  → 「创作者是 花园Serena（不是当前UP）」
-//                    known  有uid但本页无参照 → 「创作者是 xxx」（主聚合页走这条）
-//                    unknown 拿不到uid        → 「在…动态里发现（创作者归属未知）」
-//                  拿不到权威值时只陈述发现位置，绝不宣称归属。
-//                · 主聚合页（无 #only=）不存在「当前UP」概念，措辞改「你关注的UP」。
-//                · 虚线弱化只用于 ownState=no / 来源是别的UP；known 不弱化。
-//                · 创作者块 stored 不再兜底 ownerName（会把来源显示成创作者）。
-//              实测（真机 headless Chrome + CDP，两种页面 × 四种归属）：
-//                单UP页：自己家的集→「创作者就是当前UP」；恋爱猫词→「创作者是 花园
-//                Serena（不是当前UP）」+虚线；归属未知集→「在当前UP（沐霂是MUMU呀）
-//                的动态里发现（创作者归属未知）」；别人家的集→「…来源 张三…」+虚线。
-//                主聚合页：有uid 直接报「创作者是 花园Serena」，不再谎称归属未知。
-//                回归 10/10 PASS（T1 缓存不降级 / T2 真实点击跳 uid / T3 合并 /
-//                T4 昵称搜索兜底 / T5 畸形 hash 不崩）。
+//              isOwn 的真实含义只是「这条链接在当前UP发的动态里被发现」，tooltip 却当成
+//              「属于当前UP」来说；另 cacheCreator 把创作者昵称写进了 ownerName（本义是
+//              来源），两字段互相覆盖。改为以 module/list 的 creatorMid(uid) 为权威四态判定：
+//              yes/no/known/unknown，拿不到权威值时只陈述发现位置，绝不宣称归属。
+//              主聚合页（无 #only=）不存在「当前UP」概念，措辞改「你关注的UP」。
+//              实测两种页面 × 四种归属全通过，无「属于当前UP」残留。
 // @changelog    v5.13.13 【补完创作者链路 + 修「复制链接又变回拼接地址」的回归】
-//              ① 创作者 uid 真正贯通（上一轮只做到外层）：外层 module/list →
-//                creator.relate_users[0] → 回执 upName/upMid → 内层写回
-//                DLC_LIST.creatorName/creatorMid → 点昵称跳 space/{uid}。
-//                此前用 ownerMid（=「该收藏集登记在哪个UP名下」），别人的收藏集时
-//                它是来源UP，点跳主页会跳错人，故改为只认创作者 uid。
-//                另新增 cacheCreator()：把昵称+uid 写进 dlc_links 缓存，刷新后免重取。
-//              ② 【真回归】cacheDlcLinks() 每 1.5 秒重写缓存时整条替换对象，把
-//                v5.12.5 存的原始 url 与 v5.13.11 存的 ownerName 抹掉 →
-//                「右键复制收藏集链接」过一会儿又退回拼接的 h5 地址。
-//                修：不降级合并（已有值优先）+ blackboard 地址优先升级；
-//                mid 传空时保留原归属，不再抹空（那会表现为收藏集突然找不到/串味）。
-//              ③ 5 处守卫与解析正则不一致：守卫只认 act_id=，而 blackboard 官方地址
-//                用 id= → 这类链接整批没进缓存。统一为 hasActIdParam()（锚定 ?/&，
-//                不能用裸 indexOf('id=')：'lottery_id=' 本身含子串 id=，会恒真）。
-//              ④ dlcPairFromDetail 的 hit 一直缺 url 字段 → 从 opus/detail 的
-//                jump_url 发现收藏集这条路径从来没存下原始地址（v5.12.5 声称修好的
-//                能力在这里其实是断的）。补上，且只在整串确为 URL 时记录。
-//              ⑤ mergeDlcList() 后一次推送丢掉 ownerName/creatorName/creatorMid。
-//              实测：缓存合并 8 情形 + 真机 5 项全通过。
-// @changelog    v5.13.12 【创作者数据源换对：module/list】
-//              上一版以为要拆 act/basic/v2 的 act_title（「UP名·作品名」），实测官方活动会误判；
-//              真机抓完整响应体确认：页面「创作者」区块渲染用的是 module/list 的
-//              data.creator.relate_users = [{uid, nickname, avatar}]，带 uid 可直接跳主页。
-//              实测 111370 → 沐霂是MUMU呀(1878154667)、115197 → 炫神_(299013902)、
-//              113550 → 明日方舟(161775300)。取第一项为主创作者。
-//              取失败不影响收藏集加载（catch 后照常回执，内层不显示该块）。
-// @changelog 更早版本（v2.9.7 ~ v5.13.13 共 87 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
+//              ① 创作者 uid 贯通到内层：回执 upName/upMid → DLC_LIST.creatorName/creatorMid
+//                → 点昵称跳 space/{uid}（此前用 ownerMid，别人的收藏集时会跳错人）。
+//              ② cacheDlcLinks 每 1.5s 整条重写缓存，抹掉原始 url/ownerName → 改成
+//                不降级合并 + blackboard 优先升级；mid 传空时保留原归属（此前被抹空）。
+//              ③ 5 处守卫只认 act_id= 而解析正则认 id= → blackboard 官方地址整批没进缓存。
+//                统一 hasActIdParam()（锚定 ?/&，不能用裸 indexOf('id=')：lottery_id= 含 id=）。
+//              ④ dlcPairFromDetail 的 hit 一直缺 url → 从 jump_url 发现收藏集这条路径
+//                从来没存下原始地址（v5.12.5 声称修好的能力在这里其实是断的）。
+//              ⑤ mergeDlcList 后一次推送丢掉 ownerName/creatorName/creatorMid。
+// @changelog 更早版本（v2.9.7 ~ v5.13.14 共 88 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
 // @match        https://space.bilibili.com/*
@@ -2037,11 +2024,62 @@ body.locked{overflow:hidden!important}
 #dlv .dlvstage video{max-width:100%;max-height:100%;width:auto;height:auto;
   object-fit:contain;display:block;
   border-radius:6px;background:#000;box-shadow:0 10px 40px var(--shadow-lg);cursor:default}
-#dlv .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;
-  border:none;background:var(--nav-soft);color:var(--on-scrim);font-size:30px;line-height:1;cursor:pointer;
-  display:flex;align-items:center;justify-content:center;z-index:2}
-#dlv .nav:hover{background:var(--nav-hover)}
-#dlv #dlvprev{left:16px}#dlv #dlvnext{right:16px}
+/* ===== v5.13.15 视频「上一个 / 下一个」切换按钮（图标形式，两套）=====
+   .vnav.out：在视频**外面**（挂在 #dlv 上）。非全屏时最好点，
+     且不会被视频原生控制条挡住。
+   .vnav.in ：在视频**里面**（挂在 #dlvvidwrap 上）。
+     全屏时只有 wrap 进了全屏，#dlv 层的 out 按钮不在渲染树里，
+     所以全屏必须靠 in 这套 —— 这正是用户要求「里面也要有」的原因。
+   按钮一律 pointer-events:auto，避免被 .dlvcap 的 pointer-events:none 连带。 */
+#dlv .vnav{position:absolute;width:46px;height:46px;border-radius:50%;border:none;
+  background:var(--nav-soft);color:var(--on-scrim);cursor:pointer;padding:0;
+  display:flex;align-items:center;justify-content:center;z-index:4;
+  pointer-events:auto;transition:background .12s,opacity .12s}
+#dlv .vnav:hover{background:var(--nav-hover)}
+#dlv .vnav:active{transform:scale(.93)}
+#dlv .vnav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.4;
+  stroke-linecap:round;stroke-linejoin:round;display:block}
+/* 外面那套：贴在视频两侧留白上（stage 左右各 72px padding） */
+#dlv .vnav.out{top:50%;transform:translateY(-50%)}
+#dlv .vnav.out:active{transform:translateY(-50%) scale(.93)}
+#dlv .vnav.out#dlvprev{left:14px}
+#dlv .vnav.out#dlvnext{right:14px}
+/* 里面那套：贴在 wrap 内侧上下，全屏时同样有效 */
+#dlv .vnav.in{left:50%;margin-left:-23px;opacity:.72}
+#dlv .vnav.in:hover{opacity:1}
+/* 上下两颗按钮按 wrap 高度对称摆放，保证任何尺寸下都不重叠：
+   prev 在 12%（下限 16px），next 在 88%（上限让开原生控制条 76px）。
+   实测旧写法（top:16 / bottom:76）在最小高度下会重叠 4px。 */
+#dlv .vnav.in#dlvprevIn{top:max(16px, 10%)}
+#dlv .vnav.in#dlvnextIn{bottom:max(76px, 10%)}
+/* 视频容器：全屏时由它代表「整个画面」，in 按钮是它的子节点才不会被全屏丢掉 */
+#dlv .dlvvidwrap{position:relative;display:flex;align-items:center;justify-content:center;
+  max-width:100%;min-width:0;
+  /* v5.13.15：min-height 不是装饰 —— 视频元数据未到（或源失效）时，
+     wrap 高度会塌成 0，此时 top:16 与 bottom:76 的两颗按钮会完全重叠，
+     实测点「上一个」实际命中的是「下一个」。留足 180px 让两者永不打架。 */
+  min-height:260px}
+#dlv .dlvvidwrap:fullscreen{width:100vw;height:100vh;background:#000}
+#dlv .dlvvidwrap:fullscreen video{width:100%;height:100%;max-width:100%;max-height:100%;
+  object-fit:contain;border-radius:0;box-shadow:none}
+/* 只有一部视频时，切换按钮不该假装能按 */
+#dlv .vnav[disabled]{opacity:.22;cursor:default}
+#dlv .vnav[disabled]:hover{background:var(--nav-soft)}
+#dlv .vnav[disabled]:active{transform:translateY(-50%)}
+/* 容器内的 ×、⛶、序号：全屏时唯一可见的一组，所以必须挂在 wrap 内 */
+#dlv .vchrome{position:absolute;width:38px;height:38px;border-radius:50%;border:none;
+  background:var(--nav-soft);color:var(--on-scrim);cursor:pointer;padding:0;z-index:5;
+  display:flex;align-items:center;justify-content:center;pointer-events:auto}
+#dlv .vchrome:hover{background:var(--nav-hover)}
+#dlv .vchrome svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;
+  stroke-linecap:round;stroke-linejoin:round;display:block}
+#dlv .vclose.in{top:12px;right:12px}
+#dlv .vfs.in{top:12px;right:58px}
+#dlv .vpos.in{position:absolute;top:18px;left:16px;font-size:12px;color:var(--on-scrim);
+  background:var(--nav-soft);padding:4px 10px;border-radius:999px;z-index:5;pointer-events:none}
+/* 非全屏时这组也显示，但不妨碍操作（半透明，悬停才实） */
+#dlv .vchrome.in,#dlv .vpos.in{opacity:.55}
+#dlv .dlvvidwrap:hover .vchrome.in{opacity:1}
 #dlv .dlvclose{position:absolute;top:14px;right:20px;font-size:34px;color:var(--on-scrim);cursor:pointer;
   z-index:3;line-height:1;user-select:none}
 #dlv .dlvclose:hover{color:var(--accent)}
@@ -2166,7 +2204,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.14</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.15</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2404,10 +2442,14 @@ body.locked{overflow:hidden!important}
     <div class="dlclist" id="dlclist" hidden></div>
     <div class="dlcgrid" id="dlcgrid"></div>
   </div>
-  <!-- v5.8.0 全屏查看层：图片与视频共用。点画面外退出，Esc 退出 -->
+  <!-- v5.8.0 全屏查看层（v5.13.15 起只放视频）。点画面外退出，Esc 退出。
+       v5.13.15：视频支持「上一个 / 下一个」切换。按钮做两套——
+         · .vnav.out 在视频**外面**（#dlv 层，非全屏时最好点）
+         · .vnav.in  在视频**里面**（随容器一起进全屏；原生全屏只让 video
+           自己铺满，DOM 兄弟节点全不可见，所以全屏时必须靠里面这套） -->
   <div id="dlv">
-    <button class="nav" id="dlvprev" title="上一个">‹</button>
-    <button class="nav" id="dlvnext" title="下一个">›</button>
+    <button class="vnav out" id="dlvprev" title="上一个视频（↑）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14.5l6-6 6 6"/></svg></button>
+    <button class="vnav out" id="dlvnext" title="下一个视频（↓）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg></button>
     <span class="dlvclose" id="dlvclose" title="关闭（Esc）">×</span>
     <div class="dlvstage" id="dlvstage"></div>
     <div class="dlvcap" id="dlvcap"></div>
@@ -4706,7 +4748,9 @@ body.locked{overflow:hidden!important}
     document.body.classList.add('locked');   // 锁住背景图文，滚轮只作用于评论列表
     $('#cmtlist').innerHTML='<div style="padding:20px;text-align:center;color:var(--mut)">加载评论中…</div>';
     $('#cmtinput').value='';
-    if(HOST_CHAIN.length||HOST) sendHost({type:'biliAggComments',oid:p.commentId,ctype:p.commentType});
+    /* v5.13.15：同上，HOST_CHAIN 已不存在，读它会抛 ReferenceError
+       → 评论列表永远停在「加载评论中…」，且没有任何提示。 */
+    if(hostChain().length||HOST) sendHost({type:'biliAggComments',oid:p.commentId,ctype:p.commentType});
     else $('#cmtlist').innerHTML='<div style="padding:20px;text-align:center;color:var(--mut)">需在B站页面打开本页才能加载评论</div>';
   }
   function closeComments(){
@@ -6243,7 +6287,10 @@ body.locked{overflow:hidden!important}
     var stage=$('#dlvstage');
     if(stage)stage.innerHTML='';   // 关键：清掉 <video>，停流、释放解码器
     ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.style.display='';});
+    ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.disabled=false;});
     document.body.classList.remove('locked');
+    if(dlcFsEl()) dlcExitFs();          // 全屏里关闭：先退出，别让页面卡在裸黑屏
+    DLV_VIDX=-1;
     DLV_IDX=-1;DLV_VIDEO=false;
     DLV_ZOOM=false;DLV_SCALE=1;DLV_PX=0;DLV_PY=0;DLV_DRAG=null;DLV_MOVED=false;
   }
@@ -6261,60 +6308,169 @@ body.locked{overflow:hidden!important}
     for(var k=0;k<list.length;k++){ if(list[k].i===i){ openDlcBig(i); return; } }
     lgDbg('dlc', '这张卡没有可看的内容', { index: i });
   }
-  /* 视频层：只播视频，不支持左右切（视频不是图集） */
-  function dlcVideoShow(i){
-    var it=DLC_ITEMS[i];if(!it)return;
-    var vids=(it.videos&&it.videos.length)?it.videos:(it.videosDl||[]);
-    if(!vids.length){lgDbg('dlc', '这张卡没有视频', { index: i });return;}
-    var list=dlcViewerList();
-    for(var k=0;k<list.length;k++){
-      if(list[k].i===i){ DLV_IDX=k; var b=$('#dlv'); if(!b)return;
-        b.classList.add('show'); document.body.classList.add('locked');
-        dlcVideoPaint(it); return; }
+  /* ===== v5.13.15 视频层支持「上一个 / 下一个」切换 =====
+     旧版注释写着「视频不是图集，不支持左右切」，于是把切换按钮
+     display:none 掉了。用户要求补回来，并且要图标形式、视频内外各一套。
+     切换序列只收「有视频的卡」—— 在视频之间跳，
+     不会跳到静态卡（那会把图片渲染进视频层，行为很怪）。 */
+  var DLV_VIDX=-1;
+  function dlcVideoList(){
+    var out=[];
+    for(var i=0;i<DLC_ITEMS.length;i++){
+      var d=DLC_ITEMS[i];
+      var vids=(d.videos&&d.videos.length)?d.videos:(d.videosDl||[]);
+      if(!(vids.length&&d.type===2))continue;
+      out.push({ i:i, name:(d.name||("卡片 "+(i+1))), vid:vids[0], img:(d.img||d.imgDl||"") });
     }
+    return out;
   }
-  function dlcVideoPaint(it){
-    var stage=$('#dlvstage'), capEl=$('#dlvcap');
-    if(!stage)return;
-    var vids=(it.videos&&it.videos.length)?it.videos:(it.videosDl||[]);
-    var img=it.img||it.imgDl||'';
-    DLV_VIDEO=true;
-    stage.innerHTML='<video id="dlvvideo" controls autoplay playsinline preload="metadata" '+
-      'poster="'+esc(img)+'" src="'+esc(vids[0])+'"></video>';
-    var v=$('#dlvvideo');
-    if(capEl)capEl.innerHTML='<b>'+esc(it.name||'')+'</b>'+
-      '<span class="dlvhint">点画面播放/暂停 · 点画面外退出</span>';
-    ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.style.display='none';});
-    if(!v)return;
-    /* v5.8.6：新 <video> 一旦创建就是浏览器默认音量，必须立刻套用记忆值，
-       而且要在 play() 之前设置 muted —— 否则会先出声再静音，很吵。 */
-    applyVideoPrefs(v);
-    bindVideoPrefs(v);
-    /* v5.8.8 修「播放键往左歪」：
-       旧 fit() 在元数据没到时走兜底 v.style.width=availW && height:auto。
-       没有 videoWidth/Height 时 height:auto 会按默认 150px 高度比例撑开，
-       结果元素宽高比(1.44)和视频源(0.667)差一倍多 → object-fit:contain 在元素内
-       居中画面、左右留出黑边，而原生控制条跟着【元素】走满整宽 →
-       播放键落在整条最左端，看起来「歪了」。
-       现在：元数据没到就完全不设尺寸（用 CSS 的 max-width/max-height 兜），
-       等 loadedmetadata 再按真实比例算，元素宽高比 == 视频源宽高比，不再有黑边。 */
-    var fit=function(){
-      var nw=v.videoWidth||0, nh=v.videoHeight||0;
-      if(!nw||!nh)return;                      // 没元数据：保持 CSS 自然尺寸，别硬设
-      var pad=72, topPad=24, botPad=64;
-      var availW=window.innerWidth-pad*2, availH=window.innerHeight-topPad-botPad;
-      if(!(availW>0&&availH>0))return;
-      var r=Math.min(availW/nw, availH/nh);
-      v.style.width=Math.round(nw*r)+'px';
-      v.style.height=Math.round(nh*r)+'px';
+  function dlcVideoShow(i){
+    var list=dlcVideoList();
+    if(!list.length){ lgDbg("dlc","这个收藏集里没有视频",{index:i}); return; }
+    var at=-1;
+    for(var k=0;k<list.length;k++){ if(list[k].i===i){ at=k; break; } }
+    if(at<0) at=0;
+    var b=$("#dlv"); if(!b)return;
+    DLV_VIDX=at; DLV_IDX=at;
+    b.classList.add("show"); document.body.classList.add("locked");
+    dlcVideoPaint(list[at]);
+  }
+  /* 切换：在视频序列里循环 */
+  function dlcVideoStep(d){
+    var list=dlcVideoList();
+    if(list.length<2)return;
+    DLV_VIDX=(DLV_VIDX+d+list.length)%list.length;
+    DLV_IDX=DLV_VIDX;
+    dlcVideoPaint(list[DLV_VIDX]);
+  }
+  /* ===== 全屏接管 =====
+     原生全屏只让 <video> 自己铺满，它的 DOM 兄弟节点（包括「里面」
+     那套按钮）都不在全屏元素子树里 → 全屏后按钮会消失。
+     所以拦住 video 自己的全屏请求，改让**容器** #dlvvidwrap 进全屏，
+     这样里面的按钮、以及容器自身样式都还在。 */
+  function dlcWrap(){ return document.getElementById("dlvvidwrap"); }
+  function dlcFsEl(){ return document.fullscreenElement||document.webkitFullscreenElement||null; }
+  function dlcInFs(){ return !!dlcFsEl(); }
+  function dlcExitFs(){
+    try{
+      if(dlcFsEl()){
+        var f=document.exitFullscreen||document.webkitExitFullscreen;
+        if(f) f.call(document);
+      }
+    }catch(e){}
+  }
+  function dlcEnterFs(){
+    var w=dlcWrap(); if(!w)return;
+    try{
+      var r=w.requestFullscreen||w.webkitRequestFullscreen;
+      if(!r){ lgErr("dlc","该浏览器不支持全屏，切换仍可用（按钮在视频两侧）"); return; }
+      var p=r.call(w);
+      if(p&&p.catch) p.catch(function(err){ lgErr("dlc","进入全屏失败",{err:String(err&&err.message||err)}); });
+    }catch(e){ lgErr("dlc","进入全屏异常",{err:String(e&&e.message||e)}); }
+  }
+  /* ===== v5.13.15 视频层控件只建一次 =====
+     实测教训：旧写法每次切换都 stage.innerHTML=... 重建 wrap，
+     而 wrap 正是全屏元素 —— 它被销毁，浏览器就自动退出全屏，
+     表现为「全屏里点下一个，结果退出了全屏」。
+     现在容器与控件常驻，切换只改 video 的 src/poster，全屏状态得以保持。 */
+  function dlcVideoFit(){
+    var v=$("#dlvvideo"); if(!v)return;
+    /* 全屏时交给 CSS（wrap:fullscreen video 已是 100%/100%），
+       内联尺寸反而会盖掉它 —— 这里必须清掉内联值 */
+    if(dlcInFs()){ v.style.width=''; v.style.height=''; return; }
+    var nw=v.videoWidth||0, nh=v.videoHeight||0;
+    if(!nw||!nh)return;                      // 没元数据：保持 CSS 自然尺寸，别硬设
+    var pad=72, topPad=24, botPad=64;
+    var availW=window.innerWidth-pad*2, availH=window.innerHeight-topPad-botPad;
+    if(!(availW>0&&availH>0))return;
+    var r=Math.min(availW/nw, availH/nh);
+    v.style.width=Math.round(nw*r)+'px';
+    v.style.height=Math.round(nh*r)+'px';
+  }
+  function dlcVideoChrome(){
+    var stage=$("#dlvstage"); if(!stage)return null;
+    var wrap=$("#dlvvidwrap");
+    if(wrap&&$("#dlvvideo"))return wrap;      // 已建好，直接复用（关键：全屏元素不能被销毁）
+    wrap=document.createElement("div");
+    wrap.className="dlvvidwrap"; wrap.id="dlvvidwrap";
+    stage.innerHTML="";
+    stage.appendChild(wrap);
+    /* ×、⛶、序号 必须挂在 wrap 内：原生全屏只让「全屏元素及其子节点」可见，
+       挂在 #dlv 层的那一套在全屏时用户根本看不见（用户提的正是这点）。 */
+    var mk=function(tag,cls,id,ttl,d){
+      var e=document.createElement(tag);
+      if(id)e.id=id;
+      if(cls)e.className=cls;
+      if(ttl)e.title=ttl;
+      if(tag==="button")e.type="button";
+      if(d)e.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+d+'"/></svg>';
+      wrap.appendChild(e); return e;
     };
-    v.addEventListener('loadedmetadata',fit);
-    if(v.readyState>=1)fit();
+    var v=document.createElement("video");
+    v.id="dlvvideo";
+    v.controls=true; v.autoplay=true; v.playsInline=true;
+    v.setAttribute("playsinline",""); v.setAttribute("preload","metadata");
+    wrap.appendChild(v);
+    mk("button","vnav in","dlvprevIn","上一个视频（↑）","M6 14.5l6-6 6 6");
+    mk("button","vnav in","dlvnextIn","下一个视频（↓）","M6 9.5l6 6 6-6");
+    mk("button","vchrome in vclose","dlvcloseIn","关闭（Esc）","M6 6l12 12M18 6L6 18");
+    mk("button","vchrome in vfs","dlvfsIn","全屏 / 退出全屏（F）","M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
+    var pin=document.createElement("span");
+    pin.className="vpos in"; pin.id="dlvposIn";
+    wrap.appendChild(pin);
+    /* 绑定只做一次（控件常驻，不再随切换重建） */
+    [[ "#dlvprevIn", -1 ], [ "#dlvnextIn", 1 ]].forEach(function(p){
+      var e=$(p[0]); if(!e)return;
+      e.onclick=function(ev){ ev.stopPropagation(); dlcVideoStep(p[1]); };
+    });
+    [[ "#dlvprev", -1 ], [ "#dlvnext", 1 ]].forEach(function(p){
+      var e=$(p[0]); if(!e)return;
+      e.onclick=function(ev){ ev.stopPropagation(); dlcVideoStep(p[1]); };
+    });
+    var cin=$("#dlvcloseIn");
+    if(cin)cin.onclick=function(ev){ ev.stopPropagation(); if(dlcFsEl())dlcExitFs(); dlcViewerClose(); };
+    var fin=$("#dlvfsIn");
+    if(fin)fin.onclick=function(ev){ ev.stopPropagation(); if(dlcFsEl())dlcExitFs(); else dlcEnterFs(); };
+    /* 拦住「video 自己进全屏」：video 一全屏，wrap 里的按钮就全没了。
+       改由容器 #dlvvidwrap 代表全屏。 */
+    v.addEventListener('dblclick',function(ev){
+      ev.preventDefault(); ev.stopPropagation(); dlcEnterFs();
+    });
+    /* 元数据到达后按真实比例适配（v5.8.8「播放键往左歪」的教训保留） */
+    v.addEventListener('loadedmetadata',dlcVideoFit);
+    return wrap;
+  }
+  function dlcVideoPaint(o){
+    var capEl=$("#dlvcap");
+    var wrap=dlcVideoChrome();
+    if(!wrap)return;
+    var v=$("#dlvvideo"); if(!v)return;
+    var list=dlcVideoList();
+    var navable=list.length>1;
+    DLV_VIDEO=true;
+    /* 切换 = 只换源。元素不换，全屏才不会掉。 */
+    v.style.width=''; v.style.height='';
+    v.setAttribute('poster',o.img||'');
+    v.src=o.vid||'';
+    applyVideoPrefs(v);        // 每次换源都要重新套用音量/静音
+    bindVideoPrefs(v);
+    if(v.readyState>=1)dlcVideoFit();
     v.play().catch(function(){});
+    [ "#dlvprevIn", "#dlvnextIn", "#dlvprev", "#dlvnext" ].forEach(function(id){
+      var e=$(id); if(e)e.disabled=!navable;
+    });
+    var pin=$("#dlvposIn");
+    if(pin)pin.textContent=navable?("视频 "+(DLV_VIDX+1)+" / "+list.length):"";
+    if(capEl)capEl.innerHTML='<b>'+esc(o.name||'')+'</b>'+
+      (navable?('<span class="dlvpos">视频 '+(DLV_VIDX+1)+' / '+list.length+'</span>'):"")+
+      '<span class="dlvhint">点画面播放/暂停 · 点画面外退出 · ↑↓ 切换视频</span>';
   }
   function dlcDownload(url,name){
     /* blob 页无法可靠 <a download> 跨域资源：交给外层用 fetch→blob→下载 */
-    if(!HOST&&!HOST_CHAIN.length){lgErr('dlc-dl', '没有可用宿主窗口，无法经B站页面代理下载');return;}
+    /* v5.13.15：HOST_CHAIN 在 v5.12.6 已改成函数 hostChain()，
+       这里还按变量读 → 直接 ReferenceError，收藏集下载一点就崩（无提示）。
+       改成实时取链。 */
+    if(!HOST&&!hostChain().length){lgErr('dlc-dl', '没有可用宿主窗口，无法经B站页面代理下载');return;}
     if(!url){lgErr('dlc-dl', '这个选项没有可下载的文件', { name: name || '' });return;}
     if(!sendHost({type:'biliAggDlcDownload',url:url,name:name}))
       lgErr('dlc-dl', '下载请求发送失败', { url: url });
@@ -6552,13 +6708,38 @@ body.locked{overflow:hidden!important}
       });
     }
     var dvc=$('#dlvclose');if(dvc)dvc.onclick=function(e){e.stopPropagation();dlcViewerClose();};
-    var dvp=$('#dlvprev');if(dvp)dvp.onclick=function(e){e.stopPropagation();dlcViewerStep(-1);};
-    var dvn=$('#dlvnext');if(dvn)dvn.onclick=function(e){e.stopPropagation();dlcViewerStep(1);};
+    /* v5.13.15：#dlvprev/#dlvnext 改由 dlcVideoPaint() 统一绑到 dlcVideoStep，
+       这里不再重复绑定 —— 旧代码绑的是 dlcViewerStep（图片查看器），
+       而 #dlv 现在只放视频；两处都绑同一个元素只会互相覆盖。 */
+    /* ===== v5.13.15 全屏接管 =====
+       用户要求切换按钮「视频里面和视频外分别要有」，原因正是
+       「视频全屏的话，视频外就看不到了」。
+       但原生全屏只让 <video> 自己铺满，它的兄弟节点（包括我们
+       放在 wrap 里的按钮）都不在全屏子树里 → 同样看不到。
+       所以：让**容器** #dlvvidwrap 进全屏，按钮作为容器子节点才留得住。
+       若浏览器/用户点了 video 自带的全屏键，这里纠正过来。 */
+    function dlcTakeOverFs(){
+      var el=dlcFsEl(), v=$("#dlvvideo");
+      if(el && v && el===v){                    // video 自己全屏了 → 换成容器
+        try{ dlcExitFs(); }catch(e){}
+        setTimeout(dlcEnterFs,60);
+        return;
+      }
+      /* 进出全屏都要重算适配：全屏时清掉内联尺寸交给 CSS，退出后按真实比例重算 */
+      setTimeout(dlcVideoFit,80);
+    }
+    document.addEventListener('fullscreenchange',dlcTakeOverFs);
+    document.addEventListener('webkitfullscreenchange',dlcTakeOverFs);
     document.addEventListener('keydown',function(e){
-      if(!$('#dlv').classList.contains('show'))return;
-      if(e.key==='Escape'){e.preventDefault();dlcViewerClose();}
-      else if(e.key==='ArrowLeft'){e.preventDefault();dlcViewerStep(-1);}
-      else if(e.key==='ArrowRight'){e.preventDefault();dlcViewerStep(1);}
+      var box=$("#dlv"); if(!box||!box.classList.contains("show"))return;
+      /* 视频模式：↑/↓ 与 ←/→ 都切视频；Esc 先退出全屏，再退出查看层 */
+      if(e.key==="Escape"){
+        if(dlcFsEl()){ e.preventDefault(); dlcExitFs(); return; }
+        e.preventDefault(); dlcViewerClose(); return;
+      }
+      if(e.key==="f"||e.key==="F"){ e.preventDefault(); if(dlcFsEl())dlcExitFs(); else dlcEnterFs(); return; }
+      if(e.key==="ArrowUp"||e.key==="ArrowLeft"){ e.preventDefault(); dlcVideoStep(-1); }
+      else if(e.key==="ArrowDown"||e.key==="ArrowRight"){ e.preventDefault(); dlcVideoStep(1); }
     });
     /* v5.8.2：放大后拖动平移 + 滚轮缩放（与图文页完全同一套手感） */
     document.addEventListener('mousemove',function(e){
@@ -7406,8 +7587,13 @@ body.locked{overflow:hidden!important}
 
     /* v5.7.0：外层翻列表时抓到的收藏集清单（可能多个）→ 渲染切换条 */
     if(d.type==='biliAggDlcList'){
-      if(SCOPED&&String(d.mid||'')!==SCOPED)return;
-      mergeDlcList(d.list);
+      /* v5.13.15：守卫不通过时不再静默丢弃 —— 这类「消息到了但没人处理」
+         正是之前「卡住不出内容」最难查的原因（postMessage 成功、无任何报错）。 */
+      if(SCOPED&&String(d.mid||'')!==SCOPED){
+        lgErr('dlc-list','清单 mid 与本页作用域不符，已忽略',{pageScoped:String(SCOPED),msgMid:String(d.mid||''),count:(d.list||[]).length});
+        return;
+      }
+      if(!mergeDlcList(d.list)) lgDbg('dlc-list','清单为空，未更新',{msgMid:String(d.mid||'')});
       return;
     }
     /* v5.6.1：外层查找进度（列表翻到第几页 / 查了几条详情），让用户知道还在动 */
@@ -8972,5 +9158,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.14] 已加载。');
+  console.log('[B站图文聚合器 v5.13.15] 已加载。');
 })();
