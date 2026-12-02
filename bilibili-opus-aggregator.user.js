@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.12.9
+// @version      5.13.0
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,15 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.0 【按用户要求调整默认值：看图遮罩 50%、视频音量 60%】
+//              · imgScrim 20 → 50（图文/收藏集看图遮罩）
+//              · vidScrim 20 → 50（收藏集视频遮罩）
+//              · vidVolume 100 → 60（视频默认音量）
+//              关键：只改 DEF 对老用户无效 —— loadCfg 用 Object.assign({}, DEF, o)，
+//              老用户 localStorage 里存着 imgScrim:20 / vidVolume:100，会盖掉新默认。
+//              所以加 scrimVer 迁移：值为旧默认（20/20/100）视为「没改过」→ 迁到新默认；
+//              只要不是旧默认，就认定用户自己调过，原样保留。
+//              实测：旧默认用户 20/20/100 → 50/50/60；手动调过 35/70/80 → 原样保留。
 // @changelog    v5.12.9 【安全审计：6 处潜在问题，逐条修复】
 //              从头到尾通读 7935 行，发现并修掉：
 //              ①【会导致整页卡死的】decodeURIComponent 未包 try ——
@@ -2033,7 +2042,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.12.9</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.0</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2194,14 +2203,14 @@ body.locked{overflow:hidden!important}
           <div class="iorow">
             <label class="scrimlab">图片
               <input type="range" class="scrimsl" id="cfgImgScrim" min="0" max="100" step="1">
-              <span class="scrimval" id="imgScrimVal">20%</span>
+              <span class="scrimval" id="imgScrimVal">50%</span>
               <em>0=全透明 100=纯黑</em>
             </label>
           </div>
           <div class="iorow">
             <label class="scrimlab">视频
               <input type="range" class="scrimsl" id="cfgVidScrim" min="0" max="100" step="1">
-              <span class="scrimval" id="vidScrimVal">20%</span>
+              <span class="scrimval" id="vidScrimVal">50%</span>
               <em>0=全透明 100=纯黑</em>
             </label>
           </div>
@@ -2213,7 +2222,7 @@ body.locked{overflow:hidden!important}
           <div class="iorow">
             <label class="scrimlab">音量
               <input type="range" class="scrimsl" id="cfgVidVolume" min="0" max="100" step="1">
-              <span class="scrimval" id="vidVolumeVal">100%</span>
+              <span class="scrimval" id="vidVolumeVal">60%</span>
             </label>
             <label class="iorowchk">
               <input type="checkbox" id="cfgVidMuted">
@@ -2494,16 +2503,21 @@ body.locked{overflow:hidden!important}
     suMaxPages:0,          // UP图文页：0=无限制，抓到该UP全部历史图文（靠has_more停）
     panelTab:'filter',     // 面板当前标签页：filter/author/io
     styleVer:2,            // 卡片样式命名版本（v3.2.0=1 用 normal/compact，v3.2.1=2 用 classic/compact）
-    /* v5.8.5 看图遮罩不透明度（0~100 的百分比数值，存百分比而不是小数，滑杆直接用）
+    /* v5.13.0 看图遮罩不透明度（0~100 的百分比数值，存百分比而不是小数，滑杆直接用）
        imgScrim = 图文/收藏集看图（#cover）的遮罩
        vidScrim = 收藏集视频播放（#dlv）的遮罩
-       默认 20 —— 用户要求「把 20% 设为默认值」 */
-    imgScrim:20,
-    vidScrim:20,
+       默认 50 —— 用户要求「图片和视频都一样，都改成 50%」（v5.8.5 曾是 20%）。
+       注意：改 DEF 只影响**新用户**与没存过该项的用户；
+       老用户存的 20 会被 Object.assign 保留，故另有 scrimVer 迁移，见 loadCfg。 */
+    imgScrim:50,
+    vidScrim:50,
+    /* v5.13.0：遮罩默认值版本。改动默认值时必须 +1，loadCfg 会据此把仍是旧默认的
+       用户一次性迁到新默认（用户手动调过的值不动）。 */
+    scrimVer:2,
     /* v5.8.6 视频音量/静音记忆（用户要求：退出重进保持上次设置）
        存 0~100 整数（和遮罩滑杆保持同一套约定，避免小数换算 bug）
        vidMuted 单独存，因为静音时 volume 仍保留原值，取消静音要恢复它 */
-    vidVolume:100,
+    vidVolume:60,          // v5.13.0：用户要求默认 60%（原 100%）
     vidMuted:false,
     cols:4, view:'cards'
   };
@@ -2526,6 +2540,21 @@ body.locked{overflow:hidden!important}
         try{localStorage.setItem(FKEY,JSON.stringify(Object.assign({},DEF,o)));}catch(e){}
       }
       if(!o.styleVer)o.styleVer=2;
+      /* ===== v5.13.0 遮罩默认值迁移（20 → 50）=====
+         只改 DEF 是没用的：loadCfg 用 Object.assign({}, DEF, o)，
+         老用户 localStorage 里存着 imgScrim:20 / vidScrim:20，会覆盖掉新默认。
+         但也不能无条件覆盖 —— 用户可能**主动**调过 20，那要尊重。
+         判据：值恰好等于旧默认 20（且 scrimVer 还是 1）⇒ 视为"没改过"，迁移到 50。
+         只要值不是 20，就认定是用户自己设的，原样保留。 */
+      if((o.scrimVer||1)<2){
+        if(+o.imgScrim===20) o.imgScrim=50;
+        if(+o.vidScrim===20) o.vidScrim=50;
+        /* v5.13.0：音量同批迁移。旧默认 100 ⇒ 视为没改过 → 60。
+           只要不是 100，就认定是用户自己设的，原样保留。 */
+        if(+o.vidVolume===100) o.vidVolume=60;
+        o.scrimVer=2;
+        try{localStorage.setItem(FKEY,JSON.stringify(Object.assign({},DEF,o)));}catch(e){}
+      }
       return Object.assign({},DEF,o);
     }catch(e){}
     return Object.assign({},DEF);
@@ -4516,11 +4545,11 @@ body.locked{overflow:hidden!important}
      而且拖动滑杆是纯样式更新，不触发任何重新渲染。 */
   function clampPct(v,dft){
     var n=parseInt(v,10);
-    if(isNaN(n))n=(dft==null?20:dft);
+    if(isNaN(n))n=(dft==null?50:dft);   // v5.13.0：兜底默认 20 → 50
     return Math.max(0,Math.min(100,n));
   }
   function applyScrim(){
-    var a=clampPct(cfg.imgScrim,20), b=clampPct(cfg.vidScrim,20);
+    var a=clampPct(cfg.imgScrim,50), b=clampPct(cfg.vidScrim,50);
     var root=document.documentElement;
     root.style.setProperty('--viewer-scrim','rgba(0,0,0,'+(a/100)+')');
     root.style.setProperty('--video-scrim','rgba(0,0,0,'+(b/100)+')');
@@ -4536,12 +4565,12 @@ body.locked{overflow:hidden!important}
            ② 监听 volumechange（音量拖动/静音切换都触发它），写回 cfg 并落盘 */
   function clampVol(v,dft){
     var n=parseInt(v,10);
-    if(isNaN(n))n=(dft==null?100:dft);
+    if(isNaN(n))n=(dft==null?60:dft);   // v5.13.0：兜底默认 100 → 60
     return Math.max(0,Math.min(100,n));
   }
   function applyVideoPrefs(v){
     if(!v)return;
-    var vol=clampVol(cfg.vidVolume,100);
+    var vol=clampVol(cfg.vidVolume,60);
     v.volume=vol/100;
     v.muted=!!cfg.vidMuted;
   }
@@ -4566,28 +4595,28 @@ body.locked{overflow:hidden!important}
     var si=$('#cfgImgScrim'), sv=$('#cfgVidScrim');
     if(si){
       si.oninput=function(){
-        cfg.imgScrim=clampPct(si.value,20);
+        cfg.imgScrim=clampPct(si.value,50);
         applyScrim();
       };
-      si.onchange=function(){ cfg.imgScrim=clampPct(si.value,20); applyScrim(); saveCfg(); };
+      si.onchange=function(){ cfg.imgScrim=clampPct(si.value,50); applyScrim(); saveCfg(); };
     }
     if(sv){
       sv.oninput=function(){
-        cfg.vidScrim=clampPct(sv.value,20);
+        cfg.vidScrim=clampPct(sv.value,50);
         applyScrim();
       };
-      sv.onchange=function(){ cfg.vidScrim=clampPct(sv.value,20); applyScrim(); saveCfg(); };
+      sv.onchange=function(){ cfg.vidScrim=clampPct(sv.value,50); applyScrim(); saveCfg(); };
     }
     /* v5.8.6：视频音量 / 静音 —— 设置里改要立刻同步到正在播的 <video> */
     var vv=$('#cfgVidVolume'), vm=$('#cfgVidMuted');
     if(vv){
       vv.oninput=function(){
-        cfg.vidVolume=clampVol(vv.value,100);
+        cfg.vidVolume=clampVol(vv.value,60);
         var lab=$('#vidVolumeVal');if(lab)lab.textContent=cfg.vidVolume+'%';
         var el=$('#dlvvideo'); if(el){ el.volume=cfg.vidVolume/100; if(cfg.vidVolume>0)el.muted=false; }
       };
       vv.onchange=function(){
-        cfg.vidVolume=clampVol(vv.value,100);
+        cfg.vidVolume=clampVol(vv.value,60);
         var el=$('#dlvvideo'); if(el){ el.volume=cfg.vidVolume/100; if(cfg.vidVolume>0)el.muted=false; }
         saveCfg();
       };
@@ -4602,15 +4631,15 @@ body.locked{overflow:hidden!important}
   }
   function syncVolumeControls(){
     var vv=$('#cfgVidVolume'), vm=$('#cfgVidMuted'), lab=$('#vidVolumeVal');
-    var vol=clampVol(cfg.vidVolume,100);
+    var vol=clampVol(cfg.vidVolume,60);
     if(vv&&document.activeElement!==vv)vv.value=vol;
     if(vm&&document.activeElement!==vm)vm.checked=!!cfg.vidMuted;
     if(lab)lab.textContent=vol+'%';
   }
   function syncScrimSliders(){
     var si=$('#cfgImgScrim'), sv=$('#cfgVidScrim');
-    if(si&&document.activeElement!==si)si.value=clampPct(cfg.imgScrim,20);
-    if(sv&&document.activeElement!==sv)sv.value=clampPct(cfg.vidScrim,20);
+    if(si&&document.activeElement!==si)si.value=clampPct(cfg.imgScrim,50);
+    if(sv&&document.activeElement!==sv)sv.value=clampPct(cfg.vidScrim,50);
     applyScrim();
   }
 
@@ -8042,5 +8071,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   setInterval(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.12.9] 已加载。');
+  console.log('[B站图文聚合器 v5.13.0] 已加载。');
 })();
