@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.8
+// @version      5.13.9
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,22 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.9 【按用户要求：直接封死套娃，不再尝试修复】
+//              用户原话：「我又作为用户，我又不看控制台里面有什么东西，我哪知道那么多，
+//                我只知道没加载出来。」—— 说得对，之前让对方看日志是推卸。
+//              决定不再抢救：**聚合页里禁止再开聚合页**，而且要让用户一眼看出来。
+//              ① 自检判据换成 100% 可靠的 location.protocol === 'blob:'。
+//                旧判据依赖 opener.__AGG_IS_AGG，实测在真实 B站页面下读不到（跨域），
+//                导致自检形同虚设、用户照样掉进永远 0 条的空壳页。
+//              ② 不再只靠「点了才弹窗」：渲染完就把卡片上的「图文」「收藏集」入口
+//                加 class=nested-blocked 置灰（opacity .35 + cursor:not-allowed），
+//                title 写明原因 —— 用户不用点就知道这里点不动。
+//              ③ 拦截文案改成用户能懂的话：
+//                「不能在图文页里再打开一个图文页。这里已经是图文聚合页，再套一层会拿不到
+//                  数据（会一直显示 0 条）。想看另一个 UP：请回到 B 站页面（动态页或 UP
+//                  空间页），点那个 UP 的「图文」。」
+//              实测（真机 blob 页）：卡片正常渲染 1 张；入口 class='goopus nested-blocked'；
+//                title 为上述说明；点击被拦截。
 // @changelog    v5.13.8 【套娃第 2 层终于打通 —— 三个真 bug 一起修】
 //              用户现场：从 UP 空间进「图文」（第1层 A），在 A 的卡片上再点「图文」（第2层 B），
 //                B 能打开但一直 0 条、不加载。
@@ -1879,6 +1895,12 @@ html[data-theme="light"] #themebtn .ic-moon{display:block}
 .card .nm{font-weight:600;font-size:13px}
 .card .goopus{font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:1px 5px;cursor:pointer;flex:none;margin-left:auto}
 .card .goopus:hover{background:var(--accent);color:var(--on-accent)}
+/* v5.13.9：聚合页里「再开聚合页」的入口直接置灰 —— 用户要一眼看出点不动，
+   而不是点了才知道。（只在 blob: 页生效，B站主页不受影响） */
+.card .goopus.nested-blocked,
+.card .godlc.nested-blocked{opacity:.35;cursor:not-allowed;border-color:var(--line);color:var(--mut);background:transparent}
+.card .goopus.nested-blocked:hover,
+.card .godlc.nested-blocked:hover{background:transparent;color:var(--mut)}
 .card .tm{font-size:11px;color:var(--mut);margin-left:auto}
 .card h3{font-size:14px;margin:0 0 6px;line-height:1.45}
 .card h3 a{color:var(--fg);text-decoration:none}
@@ -2256,7 +2278,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.8</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.9</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -4054,6 +4076,24 @@ body.locked{overflow:hidden!important}
     learnImgs(grid);
     syncMore(grid,posts);
     syncHi(grid,posts);
+    /* v5.13.9：如果本页是聚合页（blob:），把「图文」「收藏集」这两个会开新聚合页的入口
+       **视觉上直接禁用**，而不是等用户点了才弹窗。
+       用户要的是「一眼就知道这里点不动」，而不是点了才知道。 */
+    markNestedBlocked(grid);
+  }
+  /* 把聚合页里「再开聚合页」的入口标成不可用：加 class + title 说明 + aria-disabled。
+     只在 blob: 页（聚合页）里生效；B站主页不受影响。 */
+  function markNestedBlocked(root){
+    if(!_isAggPage) return;
+    try{
+      var els=root.querySelectorAll('.goopus,.godlc');
+      for(var i=0;i<els.length;i++){
+        var el=els[i];
+        el.classList.add('nested-blocked');
+        el.setAttribute('aria-disabled','true');
+        el.title='聚合页里不能再开一个聚合页（会拿不到数据）· 请回到 B 站页面点「图文」';
+      }
+    }catch(e){}
   }
   /* 搜索词变化时只改三处文字节点，不重建卡片、不碰图片（postSig 不含搜索词，按节点复用不会重绘）。
      用 lastHiQ 去重：轮询/点赞触发的 render 不会反复改 innerHTML。 */
@@ -4670,15 +4710,24 @@ body.locked{overflow:hidden!important}
          直接把字符串字面量劈断（第四次踩这个坑，这次是致命语法错误）。 */
       var NL=String.fromCharCode(10)+String.fromCharCode(10);
       if(!window.opener) return {ok:false, why:'no-opener',
-        msg:'当前页面没有上层 B 站页面，无法新开聚合页。'+NL+'请从 B 站页面重新点「图文」进入。'};
-      /* 本页是聚合页？opener 也是聚合页？ ⇒ 套娃 ⇒ 子窗口拿不到 B站主页 */
-      var openerIsAgg = false;
-      try{ openerIsAgg = !!window.opener.__AGG_IS_AGG; }catch(e){ openerIsAgg = false; }
-      if(_isAggPage && openerIsAgg){
+        msg:'这个页面没有上层的 B 站页面，拿不到数据。'+NL+'请从 B 站页面（动态页或 UP 空间页）重新点「图文」进入。'};
+
+      /* ===== v5.13.9 【用户要求：直接封死套娃，不再尝试修复】=====
+         判据只用「本页是不是聚合页」—— location.protocol === 'blob:'，
+         100% 可靠、不依赖任何跨窗口属性读取（之前依赖 opener.__AGG_IS_AGG，
+         实测在真实 B站页面下读不到，导致自检形同虚设、用户照样掉进空壳页）。
+
+         规则：**聚合页里不允许再开聚合页**。
+           · 你已经在某个 UP 的图文页里了 —— 想再看另一个 UP，
+             请回到 B 站页面（动态页 / UP 空间页）点那个 UP 的「图文」；
+           · 不去支持「聚合页里再套一层」，因为浏览器不给跨层窗口引用，
+             数据通道天生断裂，修不好也不值得修。
+         这是用户明确选择的产品取舍：宁可封路，也不给一个永远空白的页面。 */
+      if(_isAggPage){
         return {ok:false, why:'nested',
-          msg:'当前页是从另一个聚合页打开的（第 2 层）。'+NL+
-              '浏览器不允许隔层访问上层页面，新开的聚合页拿不到数据，会一直「已抓 0 条」。'+NL+
-              '请回到 B 站页面（动态页或 UP 空间页）重新点「图文」进入。'};
+          msg:'不能在图文页里再打开一个图文页。'+NL+
+              '这里已经是图文聚合页，再套一层会拿不到数据（会一直显示 0 条）。'+NL+
+              '想看另一个 UP：请回到 B 站页面（动态页或 UP 空间页），点那个 UP 的「图文」。'};
       }
       return {ok:true, why:'ok'};
     }catch(e){
@@ -8723,5 +8772,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.8] 已加载。');
+  console.log('[B站图文聚合器 v5.13.9] 已加载。');
 })();
