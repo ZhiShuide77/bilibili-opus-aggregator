@@ -14,6 +14,7 @@
 
 | 版本 | 一句话 |
 |---|---|
+| v5.12.9 | 安全审计：修 6 处潜在问题（hash 崩溃 / 监听器泄漏 / blob 泄漏 / SU_FEED 增长 / isAncestor 过宽） |
 | v5.12.8 | 整理：更新日志搬出脚本，头部只留最近三版 |
 | v5.12.7 | 【真根因：收藏集标签右键菜单「点了没反应、没气泡」= mousedown 抢跑】 用户描述「… |
 | v5.12.6 | 【两个实测 bug：①进来卡在 0 条 ②复制点了没东西】 ①【卡在 0 条，刷新才好】真机… |
@@ -91,6 +92,69 @@
 ---
 
 ## 详细记录
+
+### v5.12.9
+
+【安全审计：从头到尾通读 7935 行，发现并修掉 6 处潜在问题】
+
+#### ① decodeURIComponent 未包 try —— 会导致整页卡死
+
+```js
+// 修复前：hash 含畸形编码时抛 URIError，且在脚本最顶层
+var SCOPED = (function(){ ... return m ? decodeURIComponent(m[1]) : ''; })();
+```
+
+`#only=%` 或截断的 `#only=%E4` 都会抛 `URIError`，**整个内层脚本中断** → 停在空白/「正在抓取」。症状与 opener 问题完全撞车，极难区分。
+
+实测确认：`decodeURIComponent('%')` 与 `decodeURIComponent('%E4')` 均抛 `URIError`。
+
+修复：抽出 `safeDecode()`，失败只记日志并返回空串。
+
+#### ② 收藏集菜单监听器累积
+
+每次右键开菜单都 `addEventListener` 一次，从不解绑。右键 50 次累积 50 个 mousedown 监听器，之后每次点击都要跑 50 遍关闭判断，越用越卡。
+
+修复：改为常驻注册一次（`DLCHIP_MENU_BOUND` 标记）。
+
+#### ③ blob URL 泄漏
+
+4 处 `window.open(URL.createObjectURL(blob))` 从不 revoke，每开一个聚合页永久占住 ~450KB。
+
+修复：新增 `revokeWhenClosed()`，登记后在窗口关闭时回收（不用定时 revoke——新窗口可能尚未完成导航，会白屏）。
+
+#### ④ SU_FEED 无限增长
+
+按 mid 缓存 feed，只写不删，每个含上千条 posts 及图片 URL。看过十几个 UP 后全部常驻内存。
+
+修复：超过 8 条且窗口已关的旧 feed 淘汰。
+
+#### ⑤ isAncestor 安全过宽
+
+```js
+// 修复前：兜底直接 return true，等于接受任意窗口
+// 注释写着「同源限定」但根本没实现
+```
+
+修复：收紧为「链成员 / opener」；链不可读时只放行首条消息完成握手（`HOST_WARMUP_DONE`）。
+
+#### ⑥ 已确认无问题的部分
+
+| 检查项 | 结论 |
+|---|---|
+| 用户数据转义（UP名/标题/正文/评论/收藏集名） | 全部经 `esc()`，无 XSS |
+| 外层 `isOurAgg` 信任校验 | 窗口引用比对，外部页面拿不到引用 |
+| `@connect` 白名单 | 只有 `api.bilibili.com`，cookie 不会外发 |
+| `localStorage` 的 JSON.parse | 全部在 try 内 |
+| 详情队列上限 | `SU_DETAIL_MAX`；缓存 400 条淘汰 |
+
+#### 实测验证
+
+```
+畸形 hash #only=%&name=%E4  → 页面异常: (无)，DOM 正常渲染
+菜单连开合 20 次          → 功能正常，复制仍可用（气泡「✓ 收藏集链接已复制」）
+```
+
+---
 
 ### v5.12.8
 

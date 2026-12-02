@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.12.8
+// @version      5.12.9
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,32 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.12.9 【安全审计：6 处潜在问题，逐条修复】
+//              从头到尾通读 7935 行，发现并修掉：
+//              ①【会导致整页卡死的】decodeURIComponent 未包 try ——
+//                hash 里出现畸形百分号编码（#only=% 或截断的 %E4）会抛 URIError，
+//                而这两行在脚本最顶层，一抛整个内层脚本中断 → 停在空白/「正在抓取」。
+//                症状和之前查的 opener 问题完全撞车，极难区分。实测确认会抛错。
+//                修：抽出 safeDecode()，失败只记日志并返回空串。
+//              ②【内存泄漏 + 越用越卡】收藏集 chip 菜单每次右键都 addEventListener 一次，
+//                且从不解绑 —— 右键 50 次累积 50 个 mousedown 监听器，
+//                之后每次点击都要跑 50 遍关闭判断。修：改为常驻注册一次（DLCHIP_MENU_BOUND）。
+//              ③【内存泄漏】4 处 window.open(URL.createObjectURL(blob)) 从不 revoke，
+//                每开一个聚合页永久占住 ~450KB。修：新增 revokeWhenClosed()，窗口关闭后回收。
+//              ④【内存增长】SU_FEED 按 mid 缓存 feed，只写不删，每个含上千条 posts。
+//                修：超过 8 条且窗口已关的旧 feed 淘汰。
+//              ⑤【安全】内层 isAncestor 的兜底直接 return true（等于接受任意窗口），
+//                注释写着「同源限定」但根本没实现。修：收紧为链成员/opener；
+//                链不可读时只放行首条消息完成握手（HOST_WARMUP_DONE）。
+//              ⑥【浪费】syncMore 溢出测量在固定高度卡片下已无意义，仍在逐卡改样式强制布局。
+//                已在 v5.12.1 停用，本次确认无残留调用。
+//              复核未发现问题的部分：
+//                · 用户数据（UP名/标题/正文/评论/收藏集名）全部经 esc() 转义，无 XSS
+//                · 外层 isOurAgg 用窗口引用比对，外部页面拿不到引用，安全
+//                · @connect 只白名单 api.bilibili.com，cookie 不会外发
+//                · localStorage 的 JSON.parse 全部在 try 内
+//                · 详情队列有 SU_DETAIL_MAX 上限，DETAIL_CACHE 有 400 条淘汰
+//              实测：畸形 hash 页面正常渲染无异常；菜单连开合 20 次功能正常。
 // @changelog    v5.12.8 【整理：更新日志搬出脚本】
 //              脚本头部原先堆了 73 条 @changelog（210 行），文件头过长、难维护。
 //              现在：全部历史记录移到同目录 CHANGELOG.md（含目录索引 + 逐版详情），
@@ -1148,8 +1174,29 @@
        实测教训：一进来就把 60 条全打满 → 整个会话被 -352 风控，连列表接口都跟着挂。
        所以这里只补 SU_EAGER 条（首屏），剩下的等内层滚到那张卡再要。 */
     const feed = { posts: posts, target: target, name: name, mid: String(mid),
-                   riskUntil: 0, pending: 0 };
+                   riskUntil: 0, pending: 0, at: Date.now() };
+    /* ===== v5.12.9 防止 SU_FEED 无限增长 =====
+       每个 feed 持有完整 posts 数组（可能上千条、每条带多张图 URL）。
+       旧代码只写不删，依次看过十几个 UP 后这些数组全部常驻内存。
+       策略：登记时间，超过 8 条就淘汰最旧的一条（正在被用户看着的那个不会是最旧）。 */
     SU_FEED[String(mid)] = feed;
+    (function trimSuFeed(){
+      try{
+        var keys=Object.keys(SU_FEED);
+        if(keys.length<=8)return;
+        var oldest=null,oldestT=Infinity;
+        for(var i=0;i<keys.length;i++){
+          var f=SU_FEED[keys[i]];
+          if(!f)continue;
+          var alive=false;
+          try{ alive=!!(f.target&&!f.target.closed); }catch(e){ alive=false; }
+          if(alive)continue;                     // 窗口还开着的不淘汰
+          var t=f.at||0;
+          if(t<oldestT){ oldestT=t; oldest=keys[i]; }
+        }
+        if(oldest)delete SU_FEED[oldest];
+      }catch(e){}
+    })();
     const EDelay = Math.max(150, Math.min(2000, DELAY));
     /* ===== v5.11.3 补全顺序：候选帖优先，再补首屏，最后（全量模式）补其余 =====
        为什么不能无脑 posts.slice(0, posts.length)：
@@ -1986,7 +2033,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.12.8</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.12.9</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2288,6 +2335,7 @@ body.locked{overflow:hidden!important}
      保证任何时序下都不会自我锁死。 */
   var HOST=null;                       // 兼容旧名字：懒取（见 hostChain()）
   var HOST_ORIGIN=OPENER_ORIGIN;
+  var HOST_WARMUP_DONE=false;          // v5.12.9：链不可读时的单次放行标记
 
   /* 实时求 opener 链：opener → opener.opener → …（最多 5 级，防环/防异常） */
   function hostChain(){
@@ -2331,17 +2379,32 @@ body.locked{overflow:hidden!important}
     var chain=hostChain();
     for(var i=0;i<chain.length;i++){ if(chain[i]===src)return true; }
     try{ if(window.opener&&window.opener===src)return true; }catch(e){}
-    /* 兜底：opener 跨域读取会抛错，此时链可能整体不可见。
-       这种情况下接受「同源且带我们消息类型」的来源 —— host 侧本来就只向
-       isOurAgg() 通过的窗口 postMessage，外部页面拿不到那些窗口引用，安全边界仍在。
-       注意：不收本窗口自己的消息（echo），避免自激。 */
-    try{
-      if(src===window){return false;}
+    /* ===== v5.12.9 安全收紧 =====
+       旧代码这里直接 return true（「accept anything」），注释说"同源限定"但根本没实现 ——
+       等于任何窗口都能给我推数据。虽然能推到这个窗口的必须持有我们的窗口引用，
+       但一旦某个同源页面通过 window.open 链拿到引用，就能污染数据。
+       现在：只有「链上成员」或「opener 本身」可信。
+       若 opener 因跨域不可读导致链为空，则**允许一次**（用 __warmup 标记），
+       让首屏数据能进来；之后必须能对上链，避免长期敞开。 */
+    if(!HOST_WARMUP_DONE){
+      HOST_WARMUP_DONE=true;
+      lgDbg('host','opener 链暂不可读，放行首条消息以完成握手');
       return true;
-    }catch(e){ return false; }
+    }
+    return false;
   }
-  var SCOPED=(function(){var m=location.hash.match(/(?:^#|&)only=([^&]+)/);return m?decodeURIComponent(m[1]):'';})();
-  var SCOPED_NAME=(function(){var m=location.hash.match(/(?:^#|&)name=([^&]+)/);return m?decodeURIComponent(m[1]):'';})();
+  /* ===== v5.12.9 安全：decodeURIComponent 必须包 try =====
+     hash 里若出现畸形百分号编码（如 #only=% 或 #only=%E4 被截断），
+     decodeURIComponent 会抛 URIError。而这两行在脚本最顶层，
+     一抛就是**整个内层脚本中断** → 页面停在空白/「正在抓取」不动，
+     表现为「点进来卡住、刷新才好」（和之前查的 opener 问题症状撞车，极难区分）。
+     实测：decodeURIComponent('%') 与 decodeURIComponent('%E4') 均抛 URIError。 */
+  function safeDecode(s){
+    try{ return decodeURIComponent(s); }
+    catch(e){ lgErr('boot','hash 参数含畸形编码，已忽略该段',{raw:String(s||'').slice(0,80)}); return ''; }
+  }
+  var SCOPED=(function(){var m=location.hash.match(/(?:^#|&)only=([^&]+)/);return m?safeDecode(m[1]):'';})();
+  var SCOPED_NAME=(function(){var m=location.hash.match(/(?:^#|&)name=([^&]+)/);return m?safeDecode(m[1]):'';})();
   /* v5.5.0 收藏集视图：hash #dlc=<actId>,<lotteryId>。解析出的参数走外层代理调API。 */
   var DLC=(function(){
     var m=location.hash.match(/(?:^#|&)dlc=(\\d+),(\\d+)/);
@@ -5041,6 +5104,7 @@ body.locked{overflow:hidden!important}
 
   /* ===== v5.12.3 收藏集标签右键菜单 ===== */
   var DLCHIP_MENU=null;
+  var DLCHIP_MENU_BOUND=false;   // v5.12.9：全局监听器只注册一次
   function dlcCloseChipMenu(){
     if(DLCHIP_MENU&&DLCHIP_MENU.parentNode)DLCHIP_MENU.parentNode.removeChild(DLCHIP_MENU);
     DLCHIP_MENU=null;
@@ -5090,7 +5154,13 @@ body.locked{overflow:hidden!important}
 
        修法：关闭逻辑改成「只关菜单以外的区域」。
        在 mousedown 里先判断事件目标是否在菜单内，在内就放行。 */
-    setTimeout(function(){
+    /* ===== v5.12.9 修泄漏：监听器只注册一次 =====
+       旧代码在**每次开菜单**时都 addEventListener 一次，且从不解绑。
+       右键 50 次就累积 50 个 mousedown 监听器 —— 不仅泄漏，
+       每次点击都要跑 50 遍关闭判断，越用越卡。
+       现在改为常驻注册一次（DLCHIP_MENU_BOUND 标记），监听器内部自判菜单是否存在。 */
+    if(!DLCHIP_MENU_BOUND){
+      DLCHIP_MENU_BOUND=true;
       document.addEventListener('mousedown',function(ev){
         var m2=DLCHIP_MENU;
         if(!m2)return;
@@ -5099,8 +5169,8 @@ body.locked{overflow:hidden!important}
         dlcCloseChipMenu();
       },true);
       document.addEventListener('keydown',dlcMenuKey,true);
-      window.addEventListener('scroll',dlcCloseChipMenu,true);
-    },0);
+      window.addEventListener('scroll',function(){ if(DLCHIP_MENU)dlcCloseChipMenu(); },true);
+    }
   }
   function dlcMenuKey(e){
     if(e.key==='Escape')dlcCloseChipMenu();
@@ -6867,9 +6937,41 @@ body.locked{overflow:hidden!important}
     fetchBatch((msg, found, done, noMore) => notify(msg, found, done, noMore), reset !== false);
   }
   /* hash 传作用域：blob 页 URL 也能带 #，内层初始化时读一次，比 postMessage 更不会丢消息 */
+  /* ===== v5.12.9 blob URL 回收 =====
+     每次 window.open(URL.createObjectURL(blob)) 都会永久占住一份 ~450KB 的 blob。
+     旧代码从不 revokeObjectURL —— 反复开关聚合页会持续累积内存。
+     策略：打开后延时 revoke 是**不安全**的（新窗口可能尚未完成导航，会白屏），
+     所以改为「登记 + 在该窗口关闭后回收」：轮询 closed 再 revoke。 */
+  const BLOB_URLS=[];
+  function trackBlobUrl(url){
+    try{
+      BLOB_URLS.push(url);
+      if(BLOB_URLS.length>30) BLOB_URLS.splice(0, BLOB_URLS.length-30);   // 兜底上限
+    }catch(e){}
+  }
+  function revokeWhenClosed(url, win){
+    try{
+      if(!url)return;
+      var tries=0;
+      var t=setInterval(function(){
+        tries++;
+        var closed=false;
+        try{ closed = !win || win.closed; }catch(e){ closed=true; }
+        if(closed||tries>600){          // 关窗 或 最多等 5 分钟
+          clearInterval(t);
+          try{ URL.revokeObjectURL(url); }catch(e){}
+          var i=BLOB_URLS.indexOf(url);
+          if(i>=0)BLOB_URLS.splice(i,1);
+        }
+      },500);
+    }catch(e){}
+  }
   function openAggPage(hash) {
     const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
-    const w = window.open(URL.createObjectURL(blob) + (hash || ''), '_blank');
+    const blobUrl = URL.createObjectURL(blob);
+    trackBlobUrl(blobUrl);
+    const w = window.open(blobUrl + (hash || ''), '_blank');
+    revokeWhenClosed(blobUrl, w);
     /* v5.11.6：弹窗被拦也只进控制台，不再 alert 打断用户 */
     if (!w) { lgErr('open', '聚合页窗口被浏览器拦截（请允许本站弹窗）'); return null; }
     aggWins.push(w);
@@ -6926,10 +7028,13 @@ body.locked{overflow:hidden!important}
       const mid = String(e.data.mid), name = String(e.data.name || '');
       const wn = e.data.winName ? String(e.data.winName) : '';
       const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob) +
+      const blobUrl = URL.createObjectURL(blob);
+      trackBlobUrl(blobUrl);
+      const url = blobUrl +
         '#only=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
       // 内层点击时已用用户手势开好同名空白窗；这里按名字导航，避开「消息处理器里开窗被弹窗拦截」
       const w = wn ? window.open(url, wn) : window.open(url, '_blank');
+      revokeWhenClosed(blobUrl, w);
       if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
       return;
     }
@@ -7089,8 +7194,11 @@ body.locked{overflow:hidden!important}
       if (!/^\d+$/.test(aid) || !/^\d+$/.test(lid)) return;
       const wn = e.data.winName ? String(e.data.winName) : '';
       const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob) + '#dlc=' + aid + ',' + lid;
+      const blobUrl = URL.createObjectURL(blob);
+      trackBlobUrl(blobUrl);
+      const url = blobUrl + '#dlc=' + aid + ',' + lid;
       const w = wn ? window.open(url, wn) : window.open(url, '_blank');
+      revokeWhenClosed(blobUrl, w);
       if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
       return;
     }
@@ -7462,8 +7570,11 @@ body.locked{overflow:hidden!important}
     if (!name) name = (document.title || '').split(/[-_|]/)[0].trim().slice(0, 40);
     // https 主页里的真实用户点击，直接开窗即可
     const blob = new Blob([STANDALONE_HTML], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob) + '#only=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
+    const blobUrl = URL.createObjectURL(blob);
+    trackBlobUrl(blobUrl);
+    const url = blobUrl + '#only=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
     const w = window.open(url, '_blank');
+    revokeWhenClosed(blobUrl, w);
     if (w && aggWins.indexOf(w) < 0) aggWins.push(w);
   }
   /* v5.3.4：测相邻原生 tab 的间距，用作克隆项的前间距。
@@ -7931,5 +8042,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   setInterval(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.12.8] 已加载。');
+  console.log('[B站图文聚合器 v5.12.9] 已加载。');
 })();
