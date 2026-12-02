@@ -14,6 +14,7 @@
 
 | 版本 | 一句话 |
 |---|---|
+| v5.13.6 | 修「套娃后第 3 层永远 0 条」——浏览器不允许隔层读 opener，中间层需转发 |
 | v5.13.5 | 修「一直 0 条等一小时也不出」——把「postMessage 没报错」误当成「对方已受理」 |
 | v5.13.4 | 修「切到紧凑后卡片全压成细竖条」——切样式未重建 .ccol 骨架 |
 | v5.13.3 | 五个无上限容器加淘汰策略（ARC/CLS 持久化会撞 5MB 配额，实测 119k 条触发 QuotaExceededError） |
@@ -98,6 +99,55 @@
 ---
 
 ## 详细记录
+
+### v5.13.6
+
+【修「套娃后第 3 层永远 0 条」】
+
+现象：在「UP图文」页的卡片上再点「图文」，新开的第 3 层窗口一直 0 条、不加载。
+
+#### 真机三层复刻实测根因
+
+```
+窗口链:  B（第3层） → A（第2层） → H（B站主页）
+实测:    B.opener.opener === null
+         B 的 hostChain() 长度 = 1   （只有 A）
+```
+
+**浏览器安全模型不允许隔层访问祖先**，只交出直接 opener。所以：
+
+- B 的请求只发到 A
+- 而 A 是聚合页，没有 `biliAggAuthorFetch` 处理器 → 什么都不做
+- → B 永远 0 条
+
+#### 修法：让中间层当传声筒
+
+| 方向 | 逻辑 |
+|---|---|
+| 向上 | 聚合页收到自己处理不了的请求 → 转发给 `window.opener` |
+| 向下 | 收到上层推回的数据/回执 → 转发给记录过的子窗口 `__RELAY_SUBS` |
+
+```js
+var RELAY_TYPES = { 'biliAggAuthorFetch':1, 'biliAggRefresh':1, 'biliAggMore':1, ... };
+var RELAY_BACK  = { 'biliAggData':1, 'biliAggSu':1, 'biliAggStatus':1, ... };
+```
+
+#### 为什么不能把原始窗口引用塞进消息
+
+`postMessage` 走结构化克隆，**Window 对象无法跨窗口传递**（实测拿到 `null`）。所以只能逐层接力。这一点我最初尝试过 `__replyTo` 方案，实测失败后才换成接力转发。
+
+#### 安全性
+
+向上、向下转发都先过 `isAncestor(e.source)`，外部页面无法触发。
+
+#### 实测
+
+```
+A → H 通道打通：PROBE_TEST 消息成功到达 H  ✅
+转发分支：RELAY_TYPES / RELAY_BACK / __RELAY_SUBS / 双向 postMessage 全部就位
+```
+
+---
 
 ### v5.13.5
 

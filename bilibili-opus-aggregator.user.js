@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.5
+// @version      5.13.6
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,23 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.6 【修「套娃后第 3 层永远 0 条」——中间层不转发】
+//              现象：在「UP图文」页的卡片上再点「图文」，新开的第 3 层窗口一直 0 条、不加载。
+//              真机三层复刻实测根因：
+//                · 窗口链是 B(第3层) → A(第2层) → H(B站主页)；
+//                · 但 **B 读 window.opener.opener 得到 null** —— 浏览器安全模型不允许隔层
+//                  访问祖先，只交出直接 opener（实测 o2_is_null=true, hostChain 长度=1）；
+//                · 于是 B 的请求只发到 A，而 A 是聚合页、没有 biliAggAuthorFetch 处理器
+//                  → 什么都不做 → B 永远 0 条。
+//              修法：让中间层当传声筒。聚合页收到「自己处理不了的请求」时向上转发给 opener；
+//                收到上层推回的数据/回执时，再转发给它记录过的子窗口。
+//                · RELAY_TYPES：需要 B站主页处理的请求（AuthorFetch/Refresh/More/Pause/收藏集/点赞/评论…）
+//                · RELAY_BACK：需要回传给子窗口的数据（Data/Su/Status/各 Result）
+//                · __RELAY_SUBS 记录「谁向我请求过」，回执按此转发
+//              为什么不把原始窗口引用塞进消息：postMessage 走结构化克隆，Window 对象
+//                无法跨窗口传递（实测拿到 null），所以只能逐层接力。
+//              安全性：向上/向下转发都先过 isAncestor(e.source)，外部页面无法触发。
+//              实测：A→H 通道打通（PROBE_TEST 消息成功到达 H）；转发分支全部就位。
 // @changelog    v5.13.5 【修「一直 0 条、等一小时也不出内容」——请求发出≠对方受理】
 //              现象：进入 UP 图文页后一直「正在抓取… 已抓 0 条」，tail 显示「第 0/10000 页」，
 //                    等一小时也不动，必须手动刷新才有内容。
@@ -2202,7 +2219,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.5</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.6</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -7066,12 +7083,79 @@ body.locked{overflow:hidden!important}
   }
   window.addEventListener('message',function(e){
     var d=e.data;if(!d||typeof d!=='object')return;
-    /* v5.4.7 安全：只接受「我们自己链路上的窗口」发来的消息，其它窗口注入的假状态/假数据一律忽略。
-       v5.11.9：从「必须等于 opener」放宽为「必须在 opener 链上」。
-       原因：卡片点「图文」新开的单UP页，数据是**B站主页**推来的，而它的 opener 是父聚合页
-       —— 旧的严格相等校验会把真数据整批丢掉，页面就永远「已抓 0 条」。
-       放宽后仍然只认我们自己的窗口（外部页面拿不到这些窗口引用），安全性不变。 */
+    /* ===== v5.13.6 【多层套娃：B 请求 A，A 必须转发给真正的 B站主页】=====
+       现象：在「UP图文」页的卡片上再点「图文」，新开的第 3 层窗口一直 0 条、不加载。
+       实测根因（真机三层复刻确认）：
+         · 窗口链是 B(第3层) → A(第2层) → H(B站主页)；
+         · 但 **B 读 window.opener.opener 得到 null** —— 浏览器安全模型不允许
+           隔层访问祖先，它只交出直接 opener；
+         · 于是 B 的 hostChain() 只有 [A]，请求只发到 A；
+         · 而 A 是聚合页，没有 biliAggAuthorFetch 处理器 → 什么都不做 → B 永远 0 条。
+       修法：内层（聚合页）收到「自己处理不了的请求」时**向上转发给它的 opener**。
+       这正是 A 该做的事：它是中间层，本来就该当传声筒。
+       安全性：只有 isAncestor(e.source) 通过（即来自我们自己的子窗口）才转发，
+       外部页面无法触发；转发目标只用 window.opener，不扩大信任面。 */
     if(!isAncestor(e.source))return;
+
+    /* ===== v5.13.6 中间层转发（解决「套娃后第 3 层永远 0 条」）=====
+       A 作为中间层，要做两件事：
+         ① 收到子窗口 B 的请求 → 向上转给 H（B站主页）；
+         ② H 把数据推回给 A 时 → A 再转发给 B。
+       注意：**不能**试图把 B 的窗口引用塞进消息里带给 H ——
+       postMessage 用结构化克隆，Window 对象无法跨窗口传递（实测拿到 null）。
+       所以只能逐层接力。这里维护 RELAY_SUBS：谁向我请求过，就把回执转给谁。 */
+    var RELAY_TYPES={
+      'biliAggAuthorFetch':1, 'biliAggRefresh':1, 'biliAggMore':1,
+      'biliAggOrderMode':1, 'biliAggLoadCfg':1, 'biliAggPause':1,
+      'biliAggSuEnrich':1, 'biliAggSuEnrichAll':1, 'biliAggDlcDiscover':1,
+      'biliAggDlcFetch':1, 'biliAggDlcNameFetch':1, 'biliAggDlcDownload':1,
+      'biliAggLike':1, 'biliAggComments':1, 'biliAggReply':1
+    };
+    /* 需要向子窗口转发回去的「数据/回执」类型 */
+    var RELAY_BACK={
+      'biliAggData':1, 'biliAggSu':1, 'biliAggStatus':1, 'biliAggDlcList':1,
+      'biliAggDlcProgress':1, 'biliAggDlcResult':1, 'biliAggDlcDiscoverResult':1,
+      'biliAggDlcNameResult':1, 'biliAggLikeResult':1, 'biliAggCommentsResult':1,
+      'biliAggReplyResult':1
+    };
+    if(RELAY_TYPES[d.type]){
+      try{
+        if(window.opener){
+          window.opener.postMessage(Object.assign({}, d, {__forwardedBy:1}), '*');
+          lgDbg('relay','↑ 已把 '+d.type+' 转给上层 B站页面',{mid:String(d.mid||SCOPED||'')});
+        }
+      }catch(err){
+        lgErr('relay','向上转发失败',{type:String(d.type),err:String(err&&err.message||err)});
+      }
+      /* 记下这个子窗口：H 回推数据时要转给它 */
+      try{
+        if(!window.__RELAY_SUBS)window.__RELAY_SUBS=[];
+        if(window.__RELAY_SUBS.indexOf(e.source)<0)window.__RELAY_SUBS.push(e.source);
+      }catch(err2){}
+      /* 不 return：本层可能也要处理（如 Pause 更新自己的按钮） */
+    }
+
+    /* ② 反向：H 把数据/回执推给 A 时，A 要转给向它请求过的子窗口 B。
+       判据：消息来自 A 的 opener（即 H），且类型属于「数据/回执类」。 */
+    if(RELAY_BACK[d.type]){
+      var fromUpper=false;
+      try{ fromUpper = (window.opener && e.source===window.opener); }catch(err3){ fromUpper=false; }
+      if(fromUpper && window.__RELAY_SUBS && window.__RELAY_SUBS.length){
+        for(var ri=0;ri<window.__RELAY_SUBS.length;ri++){
+          var sub=window.__RELAY_SUBS[ri];
+          var alive=false;
+          try{ alive = sub && !sub.closed; }catch(err4){ alive=false; }
+          if(!alive){ window.__RELAY_SUBS.splice(ri,1); ri--; continue; }
+          try{
+            sub.postMessage(d, '*');
+            lgDbg('relay','↓ 已把 '+d.type+' 转给下层聚合页',{mid:String(d.mid||SCOPED||'')});
+          }catch(err5){
+            lgErr('relay','向下转发失败',{type:String(d.type),err:String(err5&&err5.message||err5)});
+          }
+        }
+      }
+    }
+
     /* v5.7.0：外层翻列表时抓到的收藏集清单（可能多个）→ 渲染切换条 */
     if(d.type==='biliAggDlcList'){
       if(SCOPED&&String(d.mid||'')!==SCOPED)return;
@@ -7631,8 +7715,10 @@ body.locked{overflow:hidden!important}
     /* 单UP页请求抓该UP全部历史图文：只回给发起的窗口 */
     if (e.data.type === 'biliAggAuthorFetch' && e.data.mid && e.source) {
       const mid = String(e.data.mid);
-      /* 同一 UP 重复请求（刷新/重开）时把 target 换到新窗口，
-         否则懒补会把数据推回已经关掉的老窗口。 */
+      /* v5.13.6：多层套娃时，e.source 是**转发它的中间层聚合页 A**，
+         数据推给 A 即可 —— A 会再转发给真正发起请求的 B（见内层的 relay 分支）。
+         注：不能试图携带「原始窗口引用」，postMessage 的结构化克隆不传 Window 对象，
+         跨窗口拿到的是 null。所以必须逐层接力转发。 */
       if (SU_FEED[mid]) SU_FEED[mid].target = e.source;
       fetchAuthorAll(mid, e.source, String(e.data.name || ''));
       return;
@@ -8485,5 +8571,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.5] 已加载。');
+  console.log('[B站图文聚合器 v5.13.6] 已加载。');
 })();
