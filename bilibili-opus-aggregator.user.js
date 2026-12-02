@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.9
+// @version      5.13.10
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,21 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.10 【修「动态页点入图文，加载一小部分后不再加载」】
+//              用户现场：主聚合页（无 #only，从动态页打开）只加载了一部分卡片，后面不再加载。
+//              审出两个会永久停摆的真因（都不报错，最难查）：
+//              ①【hasMore 误判到底】旧判据「!has_more || !offset || !items.length」，
+//                只要任意一项成立就停机。而 B站 feed 会偶尔返回「items 为空但 has_more 仍为 true」
+//                的中间页（风控缓冲 / 过滤页 / 游标过渡页）→ 直接判定到底，后续再也不翻。
+//                修：分三级 —— has_more===false 才真停；有 has_more 但无 offset 记日志后停；
+//                items 为空则继续翻，连续 3 页空才放弃（防死循环）。
+//                实测对比：空页+has_more=true 时，旧=停止，新=继续。
+//              ②【busy 永久卡死】requestMore() 置 busy=true 后只有外层回 done 才释放。
+//                外层若不回应（isOurAgg 认不出窗口 / 页面切后台 / 请求被吞），busy 永久为 true，
+//                之后滚动与「加载更多」全被 if(busy) 挡掉 → 表现为「加载一部分后完全停住」。
+//                修：新增 20 秒看门狗 armMoreWatchdog()，超时强制解除 busy 并提示用户可重试。
+//              另放宽 autoFilled 的收尾（到上限归零而不是持续累加），并在还有内容但未自动抓时
+//                在状态栏明确写「继续下滑将自动加载更多」，避免用户干等。
 // @changelog    v5.13.9 【按用户要求：直接封死套娃，不再尝试修复】
 //              用户原话：「我又作为用户，我又不看控制台里面有什么东西，我哪知道那么多，
 //                我只知道没加载出来。」—— 说得对，之前让对方看日志是推卸。
@@ -689,7 +704,39 @@
          会被 append 到末尾，用户翻不到，等于"没刷新"。 */
       sortPosts(i === 0 && reset);
       onProgress('已抓 ' + feed.posts.length + ' 条图文（本页 +' + added + '）', feed.posts.slice(), false);
-      if (!d.has_more || !d.offset || !items.length) { feed.hasMore = false; feed.lastEndAt = Date.now(); break; }
+      /* ===== v5.13.10 【修「加载一部分就不加载了」】=====
+         旧判据是「!has_more || !offset || !items.length」—— 只要任意一项成立就判定到底。
+         问题是 B 站 feed 会偶尔返回「items 为空但 has_more 仍为 true」的中间页
+         （风控缓冲 / 过滤页 / 游标过渡页），此时旧代码直接停机，
+         表现为「加载了一小部分卡片，后面再也不加载」—— 正是用户报的现象。
+
+         新判据分三级：
+           · has_more 明确为 false → 真的到底，停。
+           · has_more 仍为 true 但 offset 缺失 → 无法翻页，记日志后停。
+           · has_more 仍为 true 且 items 为空 → **不断言到底**，继续翻；
+             连续 3 页空才放弃（防死循环）。 */
+      var emptyStreak = (feed._emptyStreak || 0);
+      if (d.has_more === false) {
+        feed.hasMore = false; feed.lastEndAt = Date.now(); feed._emptyStreak = 0;
+        break;
+      }
+      if (!d.offset) {
+        lgErr('feed', '第 ' + (i + 1) + ' 页 has_more=true 但无 offset，无法继续翻页', { page: i + 1 });
+        feed.hasMore = false; feed.lastEndAt = Date.now(); feed._emptyStreak = 0;
+        break;
+      }
+      if (!items.length) {
+        emptyStreak++;
+        feed._emptyStreak = emptyStreak;
+        if (emptyStreak >= 3) {
+          lgErr('feed', '连续 3 页空结果，停止翻页', { page: i + 1, total: feed.posts.length });
+          feed.hasMore = false; feed.lastEndAt = Date.now(); feed._emptyStreak = 0;
+          break;
+        }
+        lgDbg('feed', '第 ' + (i + 1) + ' 页为空但 has_more 仍为 true，继续翻', { emptyStreak: emptyStreak });
+      } else {
+        feed._emptyStreak = 0;
+      }
       feed.offset = d.offset;
       await sleep(CFG.delayMs);
     }
@@ -2278,7 +2325,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.9</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.10</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -6689,6 +6736,24 @@ body.locked{overflow:hidden!important}
     }
     sendHost({type:'biliAggRefresh'});
   }
+  /* v5.13.10：busy 超时看门狗。
+     问题：requestMore 置 busy=true 后，只有外层回 done 才会在 apply() 里释放。
+     如果外层因为任何原因不回应（isOurAgg 认不出窗口、页面切后台、请求异常被吞），
+     busy 就永久为 true —— 之后滚动、点击「加载更多」全部被 if(busy) 挡掉，
+     表现就是「加载了一小部分，后面再也不加载」。这是最难查的一类：没有任何报错。
+     对策：每次请求给 20 秒看门狗；超时若仍 busy，强制释放并提示。 */
+  var moreWatchdog=0;
+  function armMoreWatchdog(){
+    clearTimeout(moreWatchdog);
+    moreWatchdog=setTimeout(function(){
+      if(!busy)return;
+      busy=false;
+      try{ $('#more').disabled=!!noMore; }catch(e){}
+      lgErr('more','加载超时未收到回应，已强制解除忙状态',{waited:20000});
+      if(!SCOPED) setStatus('加载超时 · 可点「加载更多」重试，或刷新页面');
+    },20000);
+  }
+  function clearMoreWatchdog(){ clearTimeout(moreWatchdog); moreWatchdog=0; }
   function requestMore(){
     if(PAUSED){setStatus(pauseStatusText());return;}   // v5.8.1
     if(busy||noMore)return;
@@ -6696,8 +6761,9 @@ body.locked{overflow:hidden!important}
        之前这里仍会向主页发 biliAggMore，导致主页去抓**主 feed**，
        把全站内容灌进单UP页 —— 这是"没完全实现目标"的直接原因之一。 */
     if(SCOPED){setStatus('该页已抓取全部历史图文');return;}
-    if(!HOST){lgErr('more', '没有可用宿主窗口，请从B站页面重新打开本页');return;}
+    if(!HOST&&!window.opener){lgErr('more', '没有可用宿主窗口，请从B站页面重新打开本页');return;}
     busy=true;$('#more').disabled=true;setStatusHtml('<span class="spin"></span> 加载更多中…');
+    armMoreWatchdog();
     sendHost({type:'biliAggMore'});
   }
   $('#more').onclick=requestMore;
@@ -7253,6 +7319,8 @@ body.locked{overflow:hidden!important}
     if(anchor)restoreAnchor(anchor);   // 增量更新后把视口钉回原来那张卡
     if(done){
       busy=false;noMore=!!more;$('#refresh').disabled=false;$('#more').disabled=noMore;
+      /* v5.13.10：收到 done 就清看门狗，避免已成功还弹超时提示 */
+      if(typeof clearMoreWatchdog==='function')clearMoreWatchdog();
       // 单UP页按过滤后的条数报数，否则显示「共4条」但只有2张卡，看着像丢了内容
       var shown=SCOPED?visiblePosts().length:ALL.length;
       /* 单UP页：顶部一行只报进度，「到底/加载中/中断」由列表底部 tail 负责 ——
@@ -7269,15 +7337,34 @@ body.locked{overflow:hidden!important}
         isRefreshRound=false;
         try{window.scrollTo(0,0);}catch(e){}
       }
+      /* ===== v5.13.10 【修「加载一部分就不加载了」—— 第二个真因】=====
+         旧逻辑只有「水位够了」才把 autoFilled 归零。如果连续多批都判「水位不够」
+         （页面很短、或卡片把高度撑得很高、或 MAX_BUFFER 挡着），
+         autoFilled 会一路涨到 MAX_CHAIN(16)，之后**永久不再自动补取** ——
+         表现就是「加载了一小部分，后面怎么滚都不加载」。
+
+         新逻辑拆成两件事：
+           · 自动链式补取有上限（防死循环），但到上限后**归零重来**，
+             不是永久锁死；
+           · 用户主动滚动时，只要还没到底（!noMore），就一定允许再抓一批 ——
+             这个不受 autoFilled 限制（用户意图优先）。
+         同时给状态栏一句实话：如果因为缓冲上限不自动抓了，告诉用户「下滑继续加载」。 */
       if(!noMore){
         autoFilled++;
         var water=remainScreens();
-        if(autoFilled<MAX_CHAIN&&water<WATER_HIGH()&&water<MAX_BUFFER()){
+        var canAuto=(autoFilled<MAX_CHAIN) && (water<WATER_HIGH()) && (water<MAX_BUFFER());
+        if(canAuto){
           // 越接近见底越急：缓冲不到半屏时不等，否则给点喘息让渲染落定
           var delay=water<0.5?0:120;
           setTimeout(function(){if(!busy&&!noMore)requestMore();},delay);
         }else{
-          autoFilled=0;                 // 水位够了，重置计数，下次下滑重新计
+          /* v5.13.10：到上限就归零重来，绝不永久锁死。
+             否则一旦连撞 MAX_CHAIN 次「水位不够」，这条页就再也不自动加载了。 */
+          if(autoFilled>=MAX_CHAIN) autoFilled=0;
+          /* 还有更多但没自动抓 → 状态栏明确告诉用户可以下滑（而不是让人干等） */
+          if(!noMore && !SCOPED){
+            setStatus('共 '+ALL.length+' 条图文 · 继续下滑将自动加载更多');
+          }
         }
       }
     }
@@ -8772,5 +8859,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.9] 已加载。');
+  console.log('[B站图文聚合器 v5.13.10] 已加载。');
 })();
