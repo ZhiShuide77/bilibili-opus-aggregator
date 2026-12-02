@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.12.7
+// @version      5.12.8
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,11 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.12.8 【整理：更新日志搬出脚本】
+//              脚本头部原先堆了 73 条 @changelog（210 行），文件头过长、难维护。
+//              现在：全部历史记录移到同目录 CHANGELOG.md（含目录索引 + 逐版详情），
+//              脚本头部只保留最近三版（v5.12.7 / v5.12.6 / v5.12.5）＋一行指向 CHANGELOG.md 的说明。
+//              行为无改动，纯整理。
 // @changelog    v5.12.7 【真根因：收藏集标签右键菜单「点了没反应、没气泡」= mousedown 抢跑】
 //              用户描述「像是穿透了、没点到目标」——判断完全正确，确实是事件被提前吃掉。
 //              真实鼠标时序是 mousedown → mouseup → click。旧代码在 document 上用【捕获阶段】
@@ -60,171 +65,7 @@
 //              顺带修掉 parseDlcUrl 兜底分支里同样的 /^\d+$/ 模板吞反斜杠问题（已改逐字符判数字）。
 //              实测：粘贴 blackboard 链接后，chip 的 data-url 原样保留了
 //                https://www.bilibili.com/blackboard/activity-Mz9T5bO5Q3.html?type=dlc&id=115197&lottery_id=115198…
-// @changelog    v5.12.4 【修「右键复制收藏集链接，复制出来是空的」——模板字符串吞掉反斜杠】
-//              根因：v5.12.3 的 dlcWebUrl() 里写了 /^\d+$/ 做纯数字校验，但 STANDALONE_HTML
-//              是**模板字符串**，\d 被吃成 d → 实际代码变成 /^d+$/（只匹配纯 d 字符），
-//              于是 aOk 恒为 false、函数永远 return ''，chip 的 data-url 恒为空，
-//              右键菜单即使弹出也复制不到东西。生成页面里实测：/^d+$/。
-//              修法：改用逐字符 charCodeAt 判断数字，彻底绕开反斜杠转义。
-//              另加两道保险：
-//                · lottery_id 缺失/为 0 时不再直接返回空，改为给出带 act_id 的可用链接（实测 200）；
-//                · 右键时若 data-url 为空，现场用 act_id 重拼一次，仍失败才记日志，菜单照常弹出。
-//              实测（真机，走真实 UI 粘贴三个链接）：
-//                id=115197&lottery_id=115198 → ...act_id=115197...lottery_id=115198&f_source=social ✓
-//                id=101209&lottery_id=0      → ...act_id=101209...f_source=social ✓（降级可用）
-// @changelog    v5.12.3 【收藏集标签右键复制链接 + 恢复「粘贴链接添加收藏集」】
-//              ①新增收藏集标签右键菜单：在「黄豆粉」「柚柚吃泡泡吗」这类 chip 上右键，弹出三项——
-//                「复制收藏集链接」/「复制 act_id / lottery_id」/「在浏览器打开」。
-//                链接拼法与诊断面板里的「收藏集链接」一致（h5 mall digital-card home + act_id + lottery_id），
-//                挂成 chip 的 data-url，点别处/滚动/Esc 自动收起。
-//              ②修复「粘贴收藏集链接」入口消失：v5.6.0 曾把 #dlcurl/#dlcgo 改成「载入成功后收起、
-//                只在找不到/失败时展开」，于是正常浏览收藏集时那一行永远消失，用户以为功能被删了。
-//                现在 dlcTogglePaste() 改为常驻显示——粘贴框、按钮、提示文字始终在。
-//              ③粘贴链接现在真的能「添加」：原来只 actDlcView+fetchDlc（等于只是打开看一眼），
-//                不会登记进切换条，粘完就没了。现在会去重后 push 进 DLC_LIST、置 DLC_USER_ADDED、
-//                清空输入框、并触发名字预取，于是新收藏集会作为标签出现且支持右键复制。
-//                标签栏显示条件也从「>1 个」放宽为「>1 个 或 用户手动添加过」，保证添加后一定有反馈。
-//              ④复制改成三级回退：clipboard.writeText → execCommand → 弹框自动全选让用户 Ctrl+C。
-//                实测 blob: 页里 execCommand('copy') 直接返回 false，所以必须有第三级兜底。
-//              真机实测（headless Chrome + CDP）：3 个链接依次粘贴 → chip 数 3；右键菜单正确弹出；
-//                点击复制后状态栏显示「收藏集链接已复制」；禁用 clipboard 后兜底框出现且文本已全选。
-// @changelog    v5.12.2 【修「紧凑模式依旧在动」——CSS columns 是平衡列布局，会整列重排】
-//              常规模式（Grid）已在 v5.12.1 修好；紧凑模式仍是老问题，根因不同：
-//                紧凑模式原本是 display:block + columns:var(--cols)（CSS 多列）。
-//                实测（真机 CDP）：column-count=4，只改**一张卡**的高度，同列后面 3 张立刻位移；
-//                因为 CSS columns 是「平衡列」布局 —— 内容一变，浏览器就把卡片在列之间重新分配。
-//              修法：紧凑模式改用与常规同一套固定列骨架（.ccol），外观保持不变：
-//                · 仍是 2px 缝隙、无边框、无圆角、贴紧排列（实测 gap=2px / borderRadius=0px）；
-//                · 只是把「浏览器自动分配」换成「首次插入定列 + 永不移动」。
-//              renderCards 相应支持双布局：紧凑模式建 N 个 .ccol 并把卡片放进最少的列；
-//              常规模式仍是 display:grid，卡片直接 append（Grid 自动排），两种模式共用同一份卡片节点。
-//              实测（真机，24 张卡，宽松）：过滤翻转 4 张 → 移动 0/24；追加 8 张 → 移动 0/24；复活 → 移动 0/24。
-//              两种模式视觉对照：classic display=grid gap=12px radius=10px；compact display=flex gap=2px radius=0px。
-// @changelog    v5.12.1 【撤回 v5.12.0 的布局重做，恢复原视觉；只保留"不再自己乱动"的最小改动】
-//              用户指出：v5.12.0 擅自把 Grid 换成 flex 固定列 + 锁死卡片高度，这是重做布局，不是修 bug，
-//              而且引入了新问题。已完整回退到 v5.11.9 的布局与视觉（.cardgrid 仍是 display:grid 行优先）。
-//              现在整个 CSS 只比 v5.11.9 多一条 .card.gone（隐身占位），其余一模一样。
-//              保留的三处行为修复（都不碰布局/视觉）：
-//                ① filterSig 移除 cfg.imgClassOn —— 它会被后台图片分类扫描异步改写，一改写就等同"用户改了过滤条件"，
-//                   导致 SHOWN_IDS 清空、整墙重新判定、卡片成批消失/出现。这是"时不时整片动一下"的隐藏触发源。
-//                ② 条件变化时不再 resetShowOrder() —— 原来条件一变就全员重新发号，整片卡片重新流动；
-//                   现在序号只增不减，只有用户主动点刷新才清空（见 doRefresh）。
-//                ③ 数据"只是长大了"时不再清 data-lsig —— 单UP页每翻一页/每补一批都 push 完整快照，
-//                   旧 id 全在 ⇒ 不重排。原来是无条件清，等于每批推送都整墙重排一次。
-//                ④ 卡片不再 remove()，改为 class='gone' 隐身占位 —— 实测：删 3 张卡会让同列后面 27 张全部上移 392px，
-//                   这是"整列一直在向上爬"的真正元凶。占位后同列其它卡一动不动，复活也只是去掉 class。
-//              真机复测（headless Chrome + CDP，40 张真实结构卡片）：
-//                cardgrid display = grid（原布局）；第一排 g0/g1/g2/g3 恒在 y=216、x=14/196/378/560；
-//                A. 4 张卡过滤隐身 → 其它卡移动 0/40；B. 复活 → 移动 0/40。
-// @changelog    v5.11.9 【修「卡片点「图文」进入的单UP页一直 已抓 0 条」——结构性根因】
-//              现象：在卡片上点「图文」，新页顶部一直「正在抓取… 已抓 0 条」，转圈不停，永远没内容。
-//              根因：卡片上的「图文」按钮跑在**内层聚合页**（blob: 页）里，流程是
-//                window.open('', wn) 先开具名空白窗 → 再让 B站主页按窗口名导航它。
-//                于是新开的「UP图文」页的 opener 指向的是**父聚合页**，不是 B站主页。而旧代码三处都假设 opener == B站主页：
-//                  ① 内层发 biliAggAuthorFetch → 发给了父聚合页（它没有这个处理器）→ 永远没人回应 → 0 条；
-//                  ② 内层接收侧 `if(!window.opener||e.source!==window.opener)return` → B站主页推来的真数据被整批丢掉；
-//                  ③ 主页 isOurAgg(e.source) 只认 aggWins 直系 → 孙窗口发来的请求直接忽略。
-//                从主页 tab 直接打开的单UP页没有这个问题（opener 就是 B站主页），所以只有「卡片进」这条路坏 —— 与用户描述一致。
-//              修法：不再假设 opener 是谁，改为 **opener 链**：
-//                · 内层建 HOST_CHAIN（opener → opener.opener → … 最多 5 级），sendHost() 沿链逐级发送，任何一个祖先处理即可；
-//                · 接收侧校验从「必须等于 opener」放宽为「必须在链上」（isAncestor），外部页面拿不到这些窗口引用，安全性不变；
-//                · 主页 isOurAgg 增加「孙窗口」识别：source.opener === 我们开的某个聚合页（或其再上一层）。
-//              另加固：requestAuthorFetch() 带 6 次退避重试（0/120/400/900/1800/3000ms），
-//              不再因为初始化时 opener 尚未就绪就静默跳过；初始化三步各自 try 包裹，任一步失败都不会阻断「发请求」这条生命线。
-// @changelog    v5.11.8 【v5.11.7 只修了一半：瀑布流视图漏了，现在两条视图统一】
-//              v5.11.7 的粘性过滤 / 稳定顺序只作用在卡片墙（renderCards + applyPost + SHOW_SEQ），
-//              而瀑布流走的是另一条路径：buildImages() 自己 forEach(ALL) + drop(p) 现算。
-//              后果：切到瀑布流，图片依然会在详情补全过程中被抽走 / 重排（那里根本没有粘性规则）。
-//              修法：buildImages() 改为直接消费 visiblePosts() —— 卡片墙与瀑布流
-//              **共用同一个过滤入口、同一套粘性规则、同一套首次出现顺序**，从此不存在两套语义。
-//              同时确认不受影响的：收藏集视图（#dlcgrid / renderDlc）是独立数据源，一次性画完、
-//              不参与详情补全，所以它本来就没有这个问题，无需改动。
-// @changelog    v5.11.7 【修「卡片墙第一排的卡片一直在眼前晃、不停留」】
-//              结论先说：排布方向（左→右、上→下）本来是对的，是 Grid 行优先 + 三处抖动源叠加造成的错觉。
-//              三个根因，逐条修：
-//              ①**【顺序被打乱】**单UP页/主 feed 的详情是逐条补全的，而 onlyPic / hideNoTitle / minCmt 这些规则
-//                 恰好依赖只有详情才有的字段。于是继续补全时某条帖从「该过滤」翻成「该显示」，它带着自己的 opus id
-//                 落在列表中间，旧代码按全新顺序 insertBefore → **它前面所有卡后移一格**，第一排整排换脸。
-//                 修：新增 SHOW_SEQ —— 每条图文只发一次「首次上墙序号」，renderCards 一律按它排，新卡只能拿更大号
-//                 → 只能出现在队尾，永远插不进第一排。只有用户主动改过滤/搜索/列数/视图/排序时才重置。
-//              ②**【卡片被整张重建】**postSig 变化 → applyPost 整卡 el.innerHTML = … → 所有 <img> 被销毁重建，
-//                 已解码的图退回空白再重新下载，屏幕上一圈图在闪。
-//                 修：applyPost 拆成 buildPostSkeleton（只建一次）+ 原地打补丁：标题/正文/点赞/按钮逐项比对，
-//                 图片 URL 列表没变就绝不碰 <img> 节点。
-//              ③**【「展开全文」按钮增删改高度】**原来按溢出情况增删 .more 节点，节点一增删卡片就变高，
-//                 整行高度跟着变、下面整体下移。修：节点常驻，只用 hidden/display 切换。
-//              附带修：apply() 区分「数据长大了」与「数据整批换了」—— 旧快照 id 全在 ⇒ 只是长大，不重排；
-//                 restoreAnchor 的抖动阈值 2px → 8px（首屏补全期每帧 2~3px 的微小位移不再被放大成小幅滚动）；
-//                 bindImgClicks 改事件委托 + 按 data-id 取帖（原来用 data-post 下标，可见列表一变就会打开别人的图）。
-// @changelog    v5.11.6 【用户要求：收藏集 / UP 图文出错误时一律静默，只打控制台，不弹窗、不跳转、不切视图】
-//              改法：①新增统一日志器 lg(scope,msg,extra) —— 失败一律 console.error('[B站图文聚合器]['+scope+'] …', {诊断})，成功进度走 console.debug（console 里可关 Info 级）；
-//              ②外层（B站页面侧）：fetchBatch 翻页失败、fetchAuthorAll 风控/中断、biliAggDlcFetch 参数闸/接口失败/请求异常、收藏集发现（列表翻页失败、详情核实失败、40条预算用完仍未找到）、下载链接不合法/失败、点赞/评论/回复失败 → 全部只打日志；
-//              ③内层（聚合页）：删掉 alert('请允许弹出窗口后重试')，改成 console.error + 返回 null；
-//              biliAggStatus 里的错误文案不再写进顶部状态栏，只进控制台；
-//              ④失败不再切换视图：只有「用户自己点了 UP收藏集/收藏集」且确实拿到结果才 actDlcView(true)；失败一律保持当前图文视图，不把用户拽走、也不把空态/诊断面板塞进 #dlcgrid。
-//              注：「收藏集打不开」这类终态信息仍保留在既有 UI 上（chip 红点 + title 悬停 + 空态文字），不做 alert/跳转。
-// @changelog    v5.11.5 【按用户要求把两个入口彻底统一】用户指出：动态卡片UP名旁的「图文」与UP空间统计栏的「图文」，**指向的是同一个页面、同一套设置，不该有行为差异**。核对确认：openSpaceAuthorFromTab 只有1个定义、2处调用，blob hash 格式相同、SCOPED 相同、filter_su 配置相同（实测写入 cols2/onlyPic true/suMaxPages 77 与 cols8/false/1 两套，UP图文页 UI 全部读到 SU 那套）。**真正差异只有一个：查找收藏集时依赖了「打开时所在的B站页面」** —— space 页 DOM 天然只含该UP内容所以扫得准，动态页 DOM 混着别人的所以跳过或找错。修法：Discover 分支不再调用 dlcPageMid()、不再按 location.hostname 分支；只要内层带来 wantMid（总是带），就按「缓存(mid精确) → B站API按mid翻列表扫详情 → DOM补充(仍需归属校验)」统一路径走。DOM 从「主路径」降级为「最后的补充」，且认不出归属时不再采信。另把清单合并抽成 mergeDlcList()，biliAggDlcList 与 biliAggDlcDiscoverResult 共用，避免后者覆盖掉已回填的真名。校验（文本断言 10/10）：Discover 分支已无 dlcPageMid / location.hostname 引用；以 wantMid 为权威；API 兜底按 wantMid 翻列表；openSpaceAuthorFromTab 仅1定义2调用；FKEY 按 SCOPED 切换。
-// @changelog    v5.11.4 【修「浏览图文时突然跳进收藏集 + 已有收藏集突然消失」】两个都是 v5.10.6 修漏的同类问题：①biliAggDlcProgress 加了 DLC_USER_OPEN 守卫，但**同类的 biliAggDlcDiscoverResult 漏了** —— 它依然无条件 actDlcView(true)。场景：用户点「UP收藏集」→ 等回执期间点「返回图文」(flag 复位) → 回执此时到达 → 又把他拽回收藏集页；或网络慢时回执很久才到，用户早在正常浏览图文了。现在该回执也判 DLC_USER_OPEN：不在等就只静默记下，不抢视图。②biliAggDlcList 原来无条件 DLC_LIST=d.list，外层推送**空数组**时会把用户已看到的收藏集清空 → 「之前有，现在没了」。现在：空推送直接忽略；非空推送按 actId **合并**（保留已回填的名字/isOwn/红点状态）。实测：推3个→chip正常；推空→仍保持3个；浏览时收到延迟回执→dlcview 保持 false；主动点击→正常进入(true)。
-// @changelog    v5.11.3 【修「同一UP的图文页，从个人空间进能扫出几十个收藏集，从动态页进只有1个」——根因是收藏集发现被一个**无关的过滤开关**控制】needFullEnrich() 原来只看 hideNoTitle/minCmtOn：开了才全量补详情→才能扫出所有收藏集；从个人空间那次恰好开着过滤所以多，从动态页没开所以只补首屏8条。两个入口本应完全一样。修法三条：①needFullEnrich() 对单UP页（SCOPED）**无条件返回 true** —— 收藏集发现是这页的核心能力，不该受过滤设置影响；②候选判定放宽：原来只认 content 首行关键词，但列表 content 只是首行摘要、收藏集链接常在中段 → 现在「关键词命中 / 正文>60字 / 有图且有正文」三重都进候选（关键词的排最前）；③补全顺序改为「首屏 → 候选帖 → 其余」，并用 SU_EAGER+MAX_LINK_SCAN(60) 封顶，避免 1051 条全补必然触发的 -352 风控。另实测确认：两套配置（bili_opus_agg_filter / _su）隔离本身是好的——写入 cols=2/onlyPic=true/suMaxPages=77 与 cols=8/onlyPic=false/suMaxPages=1 两套，UP图文页 UI 全部读到 SU 那套（2/true/77/111），没有串用主feed配置。实测（20条帖子，收藏集只在第18-20条、过滤开关全关）：详情请求20次全覆盖，找到3个收藏集，证明不再依赖设置。
-// @changelog    v5.11.2 按用户要求改为「别人的收藏集也列出，但要标注」——v5.11.1 的做法是「归属不符就跳过」，虽然不会串味但也会漏掉用户想看的（动态页上关注的多个UP的收藏集）。现在：①新增 dlcListAll(mid)：本UP的在前、其他UP的在后，每条带 ownerMid 与 isOwn 标记；②pushDlcList / biliAggDlcDiscover 都改用全量清单；③chip 渲染区分：本UP的实线正常显示，其他UP的加「（来自 UP xxx）」后缀 + other 类（虚线描边、降低不透明度），title 里写明「不是当前UP的收藏集」；④dlcListOf 让每条记录带上 mid，便于追溯归属。实测：缓存 2 个本UP + 1 个别人的 → dlcListAll 返回 3 条（自己的排前，isOwn 正确），chip 显示「收藏集 113550」「收藏集 113551」「收藏集 112673（来自 UP 671538942）」，other 类只作用于第 3 个。
-// @changelog    v5.11.1 【修「动态页扫到别人的收藏集」——这才是两入口差异的真根因】用户问得很准：两条入口调的是同一个 openSpaceAuthorFromTab、同一个 blob hash、同一套内层逻辑，为什么行为不同？差别不在打开聚合页，而在**点『UP收藏集』后外层扫 DOM**那一步：旧代码 querySelectorAll('a[href]') 找到第一个带 act_id+lottery_id 的就返回，**完全不校验它属于哪个 UP**。UP 个人空间页面只有该 UP 的内容 → 扫到的恰好是对的；动态页是关注的所有 UP → 扫到的可能是别人的（用户截图里 act_id=113550&lottery_id=0 就是扫到了残缺脏链接）。修法：①逐条候选都用 midFromCardOf() 校验归属，ownerMid≠wantMid 直接跳过；认不出归属时，只有在「当前页就是该UP的 space 页」才敢用（动态页认不出就不用，宁可报找不到也不给错的）；②补 lottery_id>0 有效性检查，过滤脏链接。实测（3张卡：别人的/目标UP的/脏链接）：owner 全部识别正确，缓存只写入 2 条有效记录且归属于各自 mid，脏链接被排除。
-// @changelog    v5.11.0 【修「从动态页进入找不到收藏集，从个人空间进入却正常」】根因在 dlcPageMid()：它写的是 if(location.hostname!=='space.bilibili.com') return '' —— **动态页 t.bilibili.com 上恒返回空串**，于是 cacheDlcLinks 扫到的收藏集链接只能靠 href 里的 vmid 定归属，而 B站收藏集链接通常不带 vmid → mid 为空 → 记录被丢弃或永远匹配不上。space 页有 /{mid} 路径所以正常。修法：新增 midFromCardOf()，从收藏集链接所在的**卡片DOM**向上反查 UP mid（优先 [biliscope-userid]，其次卡片内 space.bilibili.com/<mid> 链接）；cacheDlcLinks 的 mid 解析改为「链接 vmid → 页面 mid → 卡片反查」三级。实测（真实动态页结构）：act 113550 正确归属 401315430（星瞳）、act 112673 归属 671538942（黎歌），两条缓存 mid 均非空。
-// @changelog    v5.10.9 【修「多个收藏集全叫同一个名字、分不清」】用户截图里三个 chip 全显示「星瞳」。根因：chip 的 name 取自 fromName，而 fromName 存的是**UP 名**（feed.name 传下来的），不是收藏集名；且真实名只有「点开过那个收藏集」后才会回填当前那一个，其余永远停在 UP 名。修法：①chip 标签改为「名字 · actId」或「收藏集 actId」（绝不拿UP名冒充），actId 后缀保证同名也能区分；②新增 prefetchDlcNames()，进入收藏集视图时把没名字的条目串行拉一遍（间隔300ms防风控），拉到即回填；③新增 biliAggDlcNameFetch/biliAggDlcNameResult 消息对，外层只取 data.name 静默回传，不渲染视图不报诊断。实测（真实消息路径）：三个收藏集 chip 显示为「星瞳 · 101926」「星瞳 · 114991」「星瞳 · 112673」，互不相同、均带 actId。
-// @changelog    v5.10.8 【修「部分卡片始终没有图文标记」的真根因】v5.10.7 只解决了 DOM 复用，但用户刷新后仍有卡片没标记。实测发现选择器 .bili-dyn-title__text[biliscope-userid] 要求 mid 与文字**在同一节点**，而 B站至少有 4 种结构：①属性在 __text 上（命中）②属性在父级 .bili-dyn-title 上（漏）③无属性（漏）④mid 只在祖先 <a href="//space.bilibili.com/NNN"> 里（漏）。实测 4 张卡只匹配到 1 张。新增 resolveMidOf()：按「自身属性 → 向上4层祖先属性 → 向上4层祖先 a[href] 里的 space.bilibili.com/<mid>」三级解析；选择器放宽为 .bili-dyn-title__text 与 .bili-dyn-title（后者若含 __text 则跳过避免重复插）。实测覆盖率 1/4 → 3/4（第4种无任何mid来源，真实页面不存在）。
-// @changelog    v5.10.7 【修「动态页图文标记不持久」】用户截图里有的卡片有「图文」按钮、有的没有。根因：原来用 nameEl.setAttribute('data-opus-done','1') 当「已注入」标记，而B站动态列表是**虚拟滚动+DOM节点复用**——同一个 .bili-dyn-title__text 节点会被回收去显示另一个UP，但 data-opus-done 留在节点上不清，新UP一进来就被挡掉，按钮永远插不进去。另外这个属性还有个隐患：即使按钮后来被B站移除，属性还在，永远不再补。改为不看属性、看**实际按钮**：紧邻的 [data-agg-opus-btn] 存在且 data-agg-mid===当前mid 才跳过；mid 不符说明节点被复用→删旧建新；没有就插入。点击时也重新读 nameEl 的 biliscope-userid，避免闭包拿到复用前的旧值。实测：节点从 mid=222 复用成 333 后，按钮的 data-agg-mid 同步变成 333，不再残留旧值。
-// @changelog    v5.10.6 【修「收藏集串到别的UP」+「滚动时自己跳收藏集」】①串味根因：biliAggDlcDiscover 的缓存查询里有一条 if(!hit)hit=vals.find(v=>v.pair) —— 「按 mid 找不到就随便拿一条」，于是打开 A 的图文页会显示 B 的收藏集（截图 #only=401315430 星瞳 → 显示「朝歌夕替」）。删掉该兜底，严格按 mid 匹配；同时 onDlcFound/saveDlcCache 拒绝空 mid（无归属不入库，否则空 key 桶会被任何查询撞上）。②滚动跳转根因：biliAggDlcProgress 处理里无条件 actDlcView(true)，后台进度一来就把视图强行切走，用户正常滚动图文就被反复拽进收藏集页。改为只有用户主动点过（DLC_USER_OPEN）才切，backToPosts 时复位。③新增一次性脏缓存清理 purgeDlcCacheOnce()：清掉 mid 为空 / lottery_id=0 / 超7天的历史记录（老版本积压的脏数据会持续污染查询）。实测：脏缓存被正确清除、正常记录保留；查星瞳只返回她自己的收藏集、查无收藏集的UP返回空；模拟后台进度消息不再切视图。单测 5/5。
-// @changelog    v5.10.5 【修「没有收藏集的UP点进去也弹诊断面板 + 面板不显示链接」】用户贴出请求是 act_id=100002&lottery_id=0。根因：lottery_id=0 是**脏链接**（真实收藏集一定 >0），但三层校验全都没查数值——①内层 dlcPairOf、②外层 dlcPairFromDetail（API兜底扫描）、③外层 biliAggDlcFetch 参数闸；脏参数一路送到接口，接口返回 item_list:[]（code:0），于是被误判成「收藏集存在但没有卡片」。三处全部加上「必须 > 0」校验，DLC hash 解析同样处理。另按用户要求：诊断面板新增**收藏集链接行**——用 act_id/lottery_id 拼出真实的 h5/mall/digital-card/home 链接，可点击打开、可「复制链接」，并保留原接口地址行便于对比。实测：lottery_id=0 时不再弹面板（提示"未找到收藏集链接"）；有效链接(114991/114992)时链接行正确显示且可复制。
-// @changelog    v5.10.4 【修「从动态页进UP个人图文，已抓 0 条」】根因：单UP页抓取只调 opus/feed/space，而这个接口**对部分UP返回 code:0 但 items:[]**（实测 mid 348970383 空、671538942 正常20条）——它只覆盖"被B站判定为图文"的动态，全是纯图片/转发/视频的UP就是空的，表现为「已抓 0 条 · 已到底」。修法：第一页拿到空结果且还没抓到任何帖子时，自动回落到 feed/space（全部动态）重试一次。**关键配套**：两个接口的 item 结构完全不同——opus/feed/space 是扁平壳{opus_id,content,cover}，feed/space 是完整 item{id_str,type,modules}，所以兜底分支必须改用 parseOpusItem 解析（用错解析器会因找不到 opus_id 得到 id='' 而被全部丢弃，又是 0 条）。实测：主接口空 → 自动回落 → 抓到 3 条，标题正确。
-// @changelog    v5.10.3 统计栏「图文」两项小改（用户要求）——①**下面那行「聚合」改成「?」**；②**补 hover 变蓝效果**：原来只设 box.style.color，但 label/value 各自带内联 color（由 alignStatStyle 抄自相邻项），内联色优先于父级继承，父级变色被子元素完全盖住 → 鼠标放上去毫无反应。改为 hover 时**直接给两个子元素上色**（rgb(0,174,236)），并把过渡放在子元素上；原始色记在 dataset.origColor 里，mouseleave 时还原。实测 hover 前后 label/value 从 rgb(148,153,160)/rgb(227,229,231) 变为 rgb(0,174,236)，文字为「图文」/「?」。
-// @changelog    v5.10.2 space 页「图文」入口从 tab 栏挪到统计栏、放在「关注数」左边（用户要求）。根因：原来插在 tab 栏紧挨「投稿」，且 makeTabClone 是 cloneNode 激活态的「投稿」，视觉上像投稿被选中（用户报「点图文会选中投稿」）。现在改为在统计栏自建节点（并非克隆，天然没有激活态）：findStatItem() 按文字「关注数」定位并向上走到完整统计项外壳（命中内层 span 时要沿父链上溯，否则会把 label 拆开），makeStatEntry() 直接建「图文 / 聚合」两行结构，alignStatStyle() 抄相邻项的字号/颜色/高度保证视觉一致。实测：图文项位于 header-info 内、left 20 < 关注数 84、tab 栏无插入、投稿激活态未受影响。
-// @changelog    v5.10.1 【找到并修掉「有标题却显示（无标题图文）」的最底层根因】用户贴了真实 opus(1263239784036302854) 证明标题明明存在。深挖发现两个结构性错误：①**item.modules 有两种格式**——feed/all 是对象 {module_author:{...}}，opus/detail 是数组 [{module_type,module_author},...]；旧代码一律 item.modules.module_author，遇到数组恒为 undefined → author/dynamic/major 全空 → **标题、正文、图片、UP名全部丢失**。加 pickMod() 取值器抹平两种格式（数组遍历找 key，对象直接取），并把 mods 包成带 getter 的对象保持后续代码不变。②标题其实在**独立的顶层 module_title**，不在 major.opus 下（实测 major 是 {}）；改为 moduleTitle > opus.title > article.title 优先级。③isOpus 判定加上 module_title/paraNodes/module_content 三个条件，否则纯 module_content 结构的帖会被直接丢成 null。实测（6 条真实结构数据）：3 条有标题正确显示「晚安(￣o￣) . z Z」等，3 条无标题显示占位符；开 hideNoTitle 后 6→3、占位符 0 个。
-// @changelog    v5.9.9 【补齐 v5.9.8 的两个缺口】①**旧缓存兼容**：v5.9.8 给 post 打了 src 标记，但本地缓存里 v5.9.8 之前抓的数据没有这个字段，p.src===undefined 会落到「单UP页」分支、仍要求 enriched → 过滤依旧失效（这正是用户「升了还是不行」的原因）。fieldTrust 改为「无 src 也按主 feed 处理」，且主 feed 从来不写共享缓存、单UP页 SCOPED 本就不写，所以这个容错是安全的。②**缓存 key 升级** v6→v7（CFG.DATA_KEY 与内层 KEY 同步），强制重抓一次带 src 标记的新数据，避免新旧混用。实测 5/5：旧数据有标题→保留、旧数据无标题→判 noTitle、新主feed 无标题→判 noTitle、新单UP 未补全→放行不误杀。
-// @changelog    v5.9.8 【修「动态图文页（主 feed）无标题过滤完全不生效」】用户切到主聚合页后依旧过滤不了。根因：fieldTrust 里写的是「title 可信 ⇔ p.enriched」，而**主 feed 从来不做详情补全**（enrichOne 只在单UP页 fetchAuthorAll 里调用），enriched 恒为 false → title 永远不可信 → hideNoTitle 永不触发。而主 feed 的 title 直接来自 opus.title/article.title，字段缺失就是真空，本来就该可信。修法：给 post 打 src 标记（parseOpusItem→'main'，parseOpusSpaceItem→'su'），主 feed 直接信任 title，单UP页仍要求补全。实测单测 7/7：主feed有标题→保留、主feed无标题→判 noTitle、单UP已补全有/无标题→正确、单UP未补全→放行不误杀。（注：曾尝试「用正文首行当标题」，实测会让真正无标题的帖也被判为有标题而保留，与需求相反，已放弃。）
-// @changelog    v5.9.7 【修「投稿视频类动态永远被判无标题」】根因：enrichFromDetail 只读 module_title，而 DYNAMIC_TYPE_AV（视频投稿）的标题在 **module_dynamic.major.archive.title** —— 用户截图里卡片头写着「黎歌Neeko投稿视频」正是这类，所以 title 恒空、被 hideNoTitle 误判。改为按 major.archive → major.opus → major.article → major.pgc → major.live_rcmd 顺序回落取标题，两者都空才算真·无标题。顺带把 major.archive.cover 补进 pics，避免视频卡被「只看带图」当成无图帖删掉。实测：构造真实结构的 AV 详情，title 正确提取为「黎歌NeekoPersonal Collection 典藏卡展示」、封面 1 张、judge 不判 noTitle；普通图文（module_title 有值）标题仍正确，5/5 通过。
-// @changelog    v5.9.6 收藏集切换条三处改动（用户要求）——①**去掉「选中项置顶」排序**：原来 renderDlcChips 会把当前收藏集排到第一位，导致顺序随点击乱跳；改为严格保持 DLC_LIST 的发现顺序；②选中只做**视觉高亮**（粉底+粉边+内发光 box-shadow），不改变位置、不撑高行；③加载失败的收藏集在名字末尾点一个**红点**（6px 圆点，绝对不参与换行），同时 chip 描边变红，鼠标悬停显示失败原因（接口 -404 / 没有卡片 / 请求失败 / 参数不对）。错误状态存 DLC_BAD（actId→原因），切走再回来仍保留，**只有加载成功才清除**。实测：5 个 chip（3 好 2 坏）顺序恒定、选中项原地高亮、坏的两个各带红点、好的无红点、点回好后红点清空、顺序全程不变。
-// @changelog    v5.9.5 【修「仍然无法过滤无标题」】根因有两个，缺一不可：①**队列上限**：SU_DETAIL_MAX=40 是「积压上限」，却当成了「总量拒绝」——单UP页要补 60+ 条时，超出 40 的部分被 detEnqueue 直接返回 false、永不补全，于是 title 恒空、judge 跳过它们；放宽到 600（速率仍由 CONC=3/GAP=40ms 控制）；②**补全时机**：原来只补首屏 8 条（SU_EAGER），其余靠滚动懒补，用户不滚就永远没 title。新增 needFullEnrich()（hideNoTitle||minCmtOn 为真），置位时外层 eagerCount=posts.length 全量补，并新增 biliAggSuEnrichAll 消息让「勾选规则的瞬间」就把已抓到的未补全帖补一遍（分批 6 条、每批重推）。实测：单UP页开启「隐藏无标题」60→13，剩余 13 张全部显示真标题（占位符 0），抽样「下班！！！」「午安啊～～」「今晚抽」均正确。附：v5.9.4 曾试图用列表 content 首行当 title 预判，实测 60 条 content 全非空、与真 title 无对应关系，已回退。
-// @changelog    v5.9.2 ①新增「按评论筛」（与「按点赞筛」完全对称，阈值输入框 mincmt/minCmt，判定码 minCmt，统计文案「低于评论数」）；②【修用户报的「UP图文动态一些过滤失效」】根因：单UP页的 B 档文本规则整段写成 if(p.enriched){...}，未补全详情的帖一律放行，而单UP页大量帖永远补不到详情（风控/懒补未滚到）→ 这些帖绕过「隐藏无标题/无内容/纯链接/纯预告」全部规则，所以勾了隐藏无标题仍看到「（无标题图文）」。改为按「字段可信度」判定（fieldTrust）：title/comment 只有详情才有真值才参与判定，text 只要有正文就参与 → 未补全的帖照样能按正文被判掉，且不会像历史上那样误杀整页（「已抓84条显示0条」）。实测：开启隐藏无标题从 0 条过滤变为过滤 31 条；按评论筛「最少1条」60→36、「最少99999」仅剩未补全帖（符合设计）。
-// @changelog    v5.9.1 收藏集打不开时给出可读诊断（用户："该收藏集没有卡片能不能展示更多的信息啊？我想知道它是这个链接是错误的还是怎么样的"）。原来外层只回一个 err 字符串，界面永远只说「该收藏集没有卡片」，分不清「链接错/接口拒/真没卡」。现在：①外层把 请求URL/HTTP code/message/ttl/data 字段/item_list 长度/接口回的 lottery_id/原始响应(截断1500字) 全回传；②内层新增诊断面板，按 6 个阶段(param/request/api/no-data/empty-list/ok) 给出「结论+原因+针对性提示」，并列出全部证据行；③【关键线索】接口回的 lottery_id 与请求值不一致时高亮告警（多半是复制链接时串了另一个收藏集的参数）；④常见错误码给了人话解释(-404 不存在/-352,-799 风控/-101 未登录)；⑤原始响应可折叠查看，另有「复制诊断信息」「重试」两个按钮；⑥修面板被 #dlcgrid 的 grid 挤成 180px 宽导致逐字竖排的布局 bug。
-// @changelog    v5.8.7 「UP图文 · xxx」scope 标签补 hover 反馈（用户报：鼠标放 UP收藏集 上背景会变，放图文上不变）。根因：.scope 只有 cursor:pointer 没有 :hover 规则，而旁边的 .godlc 有 .godlc:hover{background:var(--accent);color:var(--on-accent)}。补 .scope:hover 用同一组变量，并加 display:inline-block + transition 让过渡和收藏集一致。实测 hover 后计算样式完全相同：bg rgb(251,114,153) / color rgb(255,255,255)。
-// @changelog    v5.8.6 视频音量/静音持久化（用户报：退出重进声音变回原样）——根因是 dlcVideoPaint() 每次都 stage.innerHTML 重建 <video>，新元素一律浏览器默认(volume=1/muted=false)，改过的音量自然丢了。而且视频有**两处**创建点（dlcVideoPaint 和 dlcViewerPaint 的 showVid 分支），只改一处会漏。修法：cfg 新增 vidVolume(0~100 整数)/vidMuted，两处创建点都立刻 applyVideoPrefs()（必须在 play() 之前设，否则先出声再静音很吵）+ bindVideoPrefs()；监听 volumechange 回写内存、400ms 防抖落盘（拖动音量条会高频触发，直接 saveCfg 会写上百次）。设置页新增「视频声音」块（音量滑杆 + 静音勾选），与播放器内拖动双向同步。
-// @changelog    v5.8.5 看图遮罩可调（用户要求：默认 20%，视频/图片分开给滑杆）——①#cover（图文/收藏集看图）与 #dlv（收藏集视频）原来共用 --scrim(.95) 或写死 rgba(0,0,0,.5)，现在拆成 --viewer-scrim / --video-scrim 两个独立变量，默认都 20%；②设置页新增「看图遮罩」区块，图片、视频各一根 0~100 滑杆，拖动即时生效（oninput 只改 CSS 变量不重绘，onchange 才落盘）；③首帧 applyScrim() 就设好，不用打开面板；④百分比存成交量数值（imgScrim/vidScrim），滑杆直接用不用换算。
-// @changelog    v5.8.4 修「切下一张时上一张快速放大到左上角」（用户描述：时有时无，靠运气复现）。根因：#bigimg 是 position:absolute;left:0;top:0，openBig 先清空 width/height → 图片立刻按 natural 尺寸（收藏集原图 1242×1863，比视口还大）渲染并锚在左上角，要等 onload→baseFit()+placeImage() 才缩回居中。命中缓存时 onload 同步触发（一帧内补齐，看不出）；未命中时这一帧被画出来 → 就是"放大到左上角"。**这正是"时有时无"的来源：取决于新图在不在缓存里**。修法：清空尺寸的同时 visibility:hidden + 挪到 -9999px，等 baseFit()+强制 reflow+placeImage() 完成才显示；closeBig 复位 visibility/left/top。A/B 实测：修复前 80 个异常可见帧，修复后 0。 —— v5.8.2 我只是"照着图文页又写了一份看起来一样的 #dlv"，用户一眼看出不一样（像≠是）。这次改为直接复用：静态卡点击直接调 openDlcBig()（v5.7.1 就写好的 BIG_SRC 机制，走同一个 #cover、同一份 toggleZoom/drag/wheel/stepBig/keydown），#dlv 降级为「只播视频」。判断依据：收藏集看图时 document.querySelector('#cover').classList.contains('show') 必须为 true，且 #dlv 必须为 false。
-// @changelog    v5.8.2 收藏集查看器与图文那套对齐 + 视频退出/进度条/遮罩修（用户四点）——①静态图交互改成和图文 #cover 完全一致：点图片=放大/还原（原来错误地做成"关闭"，和图文页表现相反），点空白=退出，另补拖动平移 + 滚轮缩放，手感同一套；②点视频外区域就能退出（原来必须点右上角×）：根因是 .isvideo 下 video 设了 width/height:100% 把 stage 吃满，压根没有"视频外"可点；③视频按画面大小自适应（等比缩到可用区域，不铺满），进度条长度跟着视频宽度走，不再横跨整屏；④遮罩从全不透明改为 rgba(0,0,0,.5) 即 50% 黑屏。——用户："当我觉得够了，我就点击暂停就不会进行接下来的抓取动作"。暂停必须真的掐断三条链路（缺一条就还在偷偷跑）：①内层滚动懒补 lazyPump + lazySchedule；②内层自动补水位 requestMore；③外层翻页 fetchAuthorAll / 详情调度 DetailPump / 收藏集线索核实，靠 postMessage biliAggPause 把 EXT_PAUSED 置位。外层三个循环用 while(extPaused()) await sleep(500) 原地等待而不是 break —— 恢复后从同一 offset/同一队列接着跑，不丢进度、不重启一轮。按钮只在「还能继续抓」时露出（loading/enriching/lazy/busy/未到底），抓完自动隐藏。实测：暂停期间 6 秒内 list +0、detail +0；点继续后 detail +12 接着抓。
-// @changelog    v5.8.0 收藏集观看体验改版（用户五点要求）——①视频改全屏播放：不再往卡片里塞 <video>，图片和视频共用一层 #dlv 全屏查看器（图片居中可缩放/拖动/左右切；视频铺满带原生控制条；点画面外或点图片本身或 Esc 退出；点视频画面=播放/暂停）——13 张卡永远是 0 个 video 元素，不预载视频流；②下载收成一个「下载 ▾」按钮，点开弹菜单把选项讲清楚：原图·无遮挡（画质最高无水印）/ 原图·带水印（官方水印版，同一张图）/ 视频·无遮挡（适合观看剪辑）/ 视频·带水印（官方水印版，未压缩码率文件更大），每项带一句说明 + 起「下载」键；③文案按用户要求改：不写「水印图」，写「带水印」；④【重要】删掉假的「画质 0/1/2」——实测三档 orderid 指向同一个文件（Content-Range 总长逐字节一致，如 22775212 / 26769144），是假选项，留着只会误导；⑤顺带修：video_list 与 video_list_download 有时并不对应（有的卡只有其中一者），菜单按实际存在的项生成，不做假设。
-// @changelog    v5.7.1 修两个实测 bug：①「收藏集→图文→再点UP收藏集」显示"该收藏集没有卡片"——根因是 backToPosts() 里清空了 DLC_LIST（那是本UP收藏集清单，与视图开关无关），再点时清单已空只能走查找流程、回了个缓存空壳；改为保留清单，且每次重开都重新拉卡面（因为返回时清了 #dlcgrid，不重拉就是空白），并优先回到上次看的那个。②收藏集里点图片/视频没反应——点击委托原来只认 button；现在点图片走大图查看器（复用图文页那套，新增 BIG_SRC 外部图集数据源，缩放/拖动/左右切/键盘全白拿，关闭时还原数据源），点视频交给原生控件。实测：切回再进仍 13 卡、点图进查看器 naturalW=1242、放大 scale=2.37、下一张正常、关闭后 BIG_SRC 还原。——①【列表只翻一遍】抓历史图文和找收藏集链接合并：fetchAuthorAll 翻列表时顺手用 content 关键词标记候选帖，翻完交给同一个详情调度器核实，不再"一个抓图文一个翻列表"各跑一遍（实测列表请求 4 次，点收藏集时 0 次）；②【详情统一调度 + 缓存】新增 DetailPump：单UP页首屏补全/滚动懒补/收藏集核实共享同一队列，并发 3、启动间隔 40ms、单轮上限 40 条、连续失败熔断 60s；结果进 DETAIL_CACHE（内存+localStorage，400 条上限，6 小时过期），同一 opus 只请求一次（实测重复请求 0，之前有 7 条重复）；③修 gap(200ms) > 单请求耗时(86ms) 导致并发永远是 1 的隐藏 bug；④【多个收藏集】外层按 mid 维护 DLC_BY_MID 登记表、内层新增收藏集切换条（chips，单个时自动隐藏），卡片「收藏集」按钮改为就地切换不新开窗口；⑤状态栏 spinner 文本 bug 修复。实测：60 条图文 60 次详情（每条恰好一次）、点收藏集 0 新增请求、切收藏集正确切换 13↔3 张卡。
-// @changelog    v5.6.1 修「兜底翻页够不到」：实测用户这条动态在 UP 图文列表的【第 2 页 index 17】，而 v5.6.0 的 API 兜底只扫第 1 页 15 条，必然漏。改法：①翻最多 6 页列表（只花列表请求）；②列表项的 content 摘要里就带关键词（实测目标含「收藏集/典藏卡/网页链接」，60 条只有 6 条命中）——先查这 6 条再查其余，实测目标排第 0 位，1 次详情即命中；③详情预算 15→40，间隔 220→240ms；④等待窗口 4s→15s，且外层还在查时不再弹失败文案；⑤查找进度实时回传状态栏（"正在翻列表第 N 页…"）；⑥顺手修单UP页状态栏把 spinner 显示成 "<span class=spin>" 文本的遗留 bug。实测：3 秒命中，详情请求 82→13 次。
-// @changelog    v5.6.0 【根因修复·收藏集始终看不到内容】三处致命问题一起改：①收藏集URL其实在 opus/detail 的 module_content.paragraphs[].text.nodes[].rich.jump_url 里（此前只看了 desc 的 null 就断定"API里没有"，错判八版）——单UP页的帖走 parseOpusSpaceItem+enrichFromDetail，两处都没填过 webLinks，所以卡片「收藏集」按钮和 header 按钮永远找不到链接；现在详情补全时递归抽出所有 jump_url/orig_text 写进 webLinks，并把「是否已知收藏集」加进 postSig（不进签名则节点按签名复用，按钮补不出来）。②外层 biliAggDlcDiscover 回执里写了 OPENER_ORIGIN，而该变量只声明在内层模板字符串中，外层根本不存在 → 每次都抛 ReferenceError 被 catch 吞掉 → 内层等 1.5 秒只能亮输入框，这就是「点UP收藏集没反应」的真因；改用 e.origin。③查找顺序改为「本页数据→opener DOM/缓存→API详情扫描(最多15条)」，等待窗口 4 秒，缓存按 mid 分组（原来取 keys[0] 会拿到别人的收藏集）。
-// @changelog    v5.5.9: 「UP收藏集」链接发现加缓存——B站动态列表是虚拟滚动，滚出视口的<a>会被移除导致扫不到。新增cacheDlcLinks()每1.5秒扫B站页面DOM里的收藏集链接(act_id+lottery_id)存localStorage(按act_id去重、不覆盖已有)；点按钮时优先读缓存再扫当前DOM。按用户思路"读页面时顺手扫链接，匹配就存进收藏集"。
-// @changelog    v5.5.8: 「UP收藏集」按钮改为自动从B站页面DOM发现收藏集链接——收藏集URL只存在于浏览器渲染后的<a href="…digital-card/home?…act_id=X&lottery_id=Y">里，API正文只有"网页链接"文字(实测)。点按钮→外层space页扫DOM所有a[href]找act_id+lottery_id→回传actId→当前聚合页内切收藏集标签(不新开浏览器标签页，按用户要求)。找不到退回输入框。
-// @changelog    v5.5.7: ①scope标签去掉「只看」字样(改「UP图文 · <名字>」)；②收藏集视图里点顶部「UP图文」标签也能切回图文(与「返回图文」按钮共用backToPosts)；③修「投稿999+图文」挤一起(tab间距bug复发)——alignTabGap原用徽标999+做参照量出≈0间距，改固定margin-left=20px兜底。
-// @changelog    v5.5.6: 修收藏集视图「返回图文」按钮失效——原实现改location.href的hash，但blob页hash已是#only=...时设成同值不触发重载，actDlcView隐藏的#grid/.bar永远恢复不了。改为直接调actDlcView(false)恢复视图+清空卡片+replaceState清掉#dlc=防止刷新又回收藏集。
-// @changelog    v5.5.5: 修粘贴收藏集链接报"链接无效"——parseDlcUrl 改用纯正则抠 id/lottery_id，对首尾空白/换行/&amp;转义免疫，new URL 作兜底；报错文案带"实际读到的内容"便于定位。实测正则对5种粘贴变体全部正确解析。
-// @changelog    v5.5.4: 修 HTTP 412 抓取中断——GM_xmlhttpRequest 分支补带 document.cookie(登录态)；fetchAuthorAll 遇风控(412/-352/-799)退避重试2次(2s/5s)再放弃；错误信息带响应体前60字便于诊断。实测该接口免登录也200，412多为短时频繁请求触发的临时限流，提示稍等再试。
-// @changelog    v5.5.3: header「UP收藏集」按钮改为单UP页始终显示——v5.5.2虽加了按钮但默认display:none、只有成功提取到收藏集链接才显示，而链接提取未实测成功导致按钮永远看不见。现在SCOPED页必显(主页隐藏)；点击时自动找到就进收藏集，找不到就进视图并亮出输入框让用户粘贴链接，不再只提示什么都不做。
-// @changelog    v5.5.2: ①单UP页恢复显示排序条(之前被display:none隐藏)，且「时间」模式在visiblePosts里按pubTs倒序真正生效；②header「UP图文」标签旁加「UP收藏集」按钮，从本页动态里的收藏集传送门直达收藏集视图；③修复收藏集按钮不出现——webLinks提取扩大到所有富文本节点的URL字段(link/url/jump_url/web_url/biz_src/orig_text/text/href)+正文文本正则捞URL+additional附加卡递归收URL；dlcLinkOf放宽为同时有id/act_id与lottery_id即认(不强制type=dlc)。
-// @changelog    v5.5.1 修回归：v5.4.7安全审计把内层所有 opener.postMessage 目标源写死 t.bilibili.com，导致从 space.bilibili.com 动态卡片打开的单UP页抓取请求被浏览器丢弃(目标源不匹配)→一直0条。改用 OPENER_ORIGIN(动态读 opener.location.origin，blob页继承创建者域)，15处全覆盖。另修 spinner 显示成 <span class=spin></span> 文本的bug(setStatus用textContent收到HTML)——新增 setStatusHtml 供5处spinner调用，SCOPED_NAME做esc防XSS。
-// @changelog    v5.5.0: 新增收藏集视图——动态正文里的收藏集传送门(type=dlc链接)解析出act_id/lottery_id，卡片上加「收藏集」按钮打开独立视图，展示该收藏集全部卡片：静态卡显示图片(无水印/带水印)，动态卡内联video播放3档画质并可选档下载。图片/视频下载走外层fetch→blob代理(带bilibili/hdslb/bilivideo/akamaized白名单)。API: x/vas/dlc_act/lottery_home_detail，实测「歌予梦恋」13卡全有图有视频。
-// @changelog    v5.4.8: 设置页「导出配置」按钮配色跟随主题——之前粉底白字在浅色主题下与周围白底按钮格格不入，改为 var(--card)底色+var(--accent)描边文字，hover用var(--accent-soft)，深浅主题都协调。
-// @changelog    v5.4.7 安全审计：①双层message监听器加来源校验(外层只认aggWins自己开的窗口、内层只认opener)，堵住恶意窗口诱导抓数据/注入假数据；②biliAggOpen的URL白名单限bilibili.com，杜绝钓鱼链接；③11处发给opener的postMessage目标源由'*'改为https://t.bilibili.com；④备份导出只含配置不含图文数据缓存/浏览历史。网络请求仍只连B站API。
-// @changelog    v5.4.6: 源头修复工具栏误收起(举一反三)——v5.4.5只锁了切tab/展开fab，点筛选按钮仍触发。改为在 onHdrScroll 检测文档高度突变(>24px即布局刚变化)时忽略本次滚动，一次覆盖所有改高度操作(筛选展开/切tab/render/展开全文/改列数/视图切换)；并在#hdr上加点击委托统一刷新800ms冻结窗，不再逐个操作点补锁。真实连续滚动(高度不变)照常收起，测试验证无误伤。
-// @changelog    v5.4.5: 修「手动展开工具栏后从设置/作者切回过滤，工具栏瞬间收起」——切tab时各pane高度差异巨大(过滤页内容多)，切换引发浏览器自动滚动被 onHdrScroll 当成用户向下滚、downAcc累加触发hdrHide。加 HDR.holdUntil 冻结窗：切tab/手动展开后800ms内只跟踪滚动位置不累计收起量。单向bug(只有切回过滤触发)根因即此。
-// @changelog    v5.4.4: ①动态卡片UP名与「图文」按钮间距加大(6→12px)；②补上设置页「页间延迟/最多翻」输入框的初始化填充(syncPanel之前漏了导致空)；③修备份导入/重置——blob页里location.reload会让blob URL失效白屏，改为不刷新、提示用户关页重开；导出改用隐藏a.download并给出拦截提示。
-// @changelog    v5.4.3: 按用户提供的真实DOM修正动态卡片「图文」按钮注入——卡片是普通div.bili-dyn-item(非web component)，UP名是 span.bili-dyn-title__text[biliscope-userid]，mid直接读该属性(v5.4.2猜的选择器没命中)。
-// @changelog    v5.4.2: 动态页 t.bilibili.com 每条动态卡片的UP名后注入「图文」小按钮，点击直达该UP的单UP图文聚合页(带筛选/大图)。穿透 bili-dyn-item 的 shadowRoot 找作者链接取mid，data标记防重复，每900ms重扫适配SPA。
-// @changelog    v5.4.1: 粉色圆按钮改为只在 www.bilibili.com 首页出现——t.bilibili.com(已有tab入口)、space.bilibili.com(有页内tab)、www子页面(视频/分区等)一律不再注入。另：默认设置调整——过滤项除onlyPic全关、关键词留空、外层批4页/内层5页、waterHigh5.5/maxBuffer7.0、suMaxPages=0无限制。
-// @changelog    v5.4.0: 设置标签页新增「配置备份」——导出/导入/重置。导出把全部 localStorage 键(主/单UP配置、主题、作者名单快照、图片分类与比例缓存、数据缓存)打包成 .json 下载；导入校验 app 标记后全量写回并刷新；重置只清本页配置不动图文数据。跨浏览器/设备迁移设置。
-// @changelog    v5.3.11: 右下角粉色圆形「图文」按钮保持原样，只把位置向上挪到顶部分区栏「社区中心」那一行（右侧），不再改成导航栏tab。
-// @changelog    v5.3.4: 修「图文」与前面「投稿 277」贴太近——数字徽标后面没有 gap，克隆项直接插在徽标后就紧贴数字。新增 tabGap() 量相邻原生 tab 的实际间距，给克隆项设等值的 margin-left，与其它 tab 等距。
-// @changelog    v5.3.3: 修「图文」跟着「投稿」一起变蓝、共用下划线——cloneNode 把模板的激活态 class(on/active/selected 等)、aria-selected、下划线节点全复制过来了。克隆后剥离所有激活标记与下划线 span、清掉内联激活色、显式 aria-selected=false，hover 只轻微变淡不用主题蓝；图文是独立入口，视觉上不再像投稿的一部分。
-// @changelog    v5.3.2: 修两个偶发问题：①头部收起后顶部留大片空白——.hdr.hid 只用 transform 移走视觉，sticky 元素仍占文档流；收起改 position:fixed 脱离文档流，内容自然上移。②「投稿 23」被插成「投稿 图文 23」——真实页面数字徽标是 tab 的后续兄弟节点而非内部子元素，插入前用 afterBadges() 跳过连续徽标兄弟再插，投稿和数字作为整体不被拆开。
-// @changelog    v5.3.1: 页内入口融入 tab 栏——v5.3.0 自己造的 button 把「投稿 999+」劈成「投稿 | 图文聚合 | 999+」且没有B站tab的图标/结构/激活态。改成克隆完整 tab 项(整块 cloneNode)后只换图片图标+文字「图文」、清掉数字徽标，class/样式/间距全继承，徽标跟着原 tab 不分离。两个入口名字统一改为「图文」，浮动圆按钮也去掉「聚合」两字。
-// @changelog    v5.3.0: 新增两个页内入口：①动态页 t.bilibili.com 的 tab 栏「专栏」右边插入「图文聚」按钮，点开关注图文聚合页；②UP 空间页 space.bilibili.com/{mid} 的「投稿」与「合集和系列」之间插入「图文聚合」按钮，点开该UP全部历史图文单页。@match 增加 space.bilibili.com/*。B站是 SPA，tab 会被路由重建，用 setInterval 持续检测，按钮被移除就重插；tab 用文字匹配 + 位置/尺寸过滤定位（避开正文和弹层）。
-// @changelog    v5.2.2: 发布到 GitHub（ZhiShuide77/bilibili-opus-aggregator）：脚本头 @author/@license/@namespace 换成 GitHub 账号与 MIT 协议链接，README/LICENSE 同步署名。功能无改动。
-// @changelog    v5.2.1: ①瀑布流图注UP名在浅色主题下看不见——遮罩 --grad-info 两种主题都刻意保持深色,而 .pic .info 没设 color 继承 var(--fg)（浅色下是深灰#1f2329）,深字压深底;改成固定用现成的 --on-scrim 浅白,hover 的 UP 名也从 --accent（浅色深粉压深底对比度不够）改成 --on-scrim。②主题文案「白天/夜间」统一改「浅色/深色」。③主题不再两个页面各存一份——原来 cfg.theme 存在各自的 FKEY（UP页是 _su）,动态页切了UP页不变;抽成全局单一来源 bili_opus_agg_theme,head 早期脚本与 applyTheme/按钮都读它,老用户首次打开自动迁移固化。
-// @changelog    v5.2.0: 新增白天主题（顶栏太阳/月亮图标一键切换，存 cfg.theme，UP图文页与动态图文页各存一份）。做法：把散落的 41 处硬编码颜色全部收敛成 CSS token（:root 定义深色基准，html[data-theme="light"] 整组覆盖），命名按用途而非颜色（--on-accent/--hairline/--scrim/--fill-soft）。浅色配色不是凭感觉挑的，是**按 WCAG AA 求解**的：B站品牌粉 #fb7299 在白底上只有 2.64 对比度，直接沿用等于文字看不清；浅色主题改用 #d53971（白字在其上 4.51、它作文字于白底 4.51，双向达标），状态色同理（绿 #278652 / 黄 #8a6100 / 红 #c83b2d / 蓝 #0a6f96）。发丝线与填充色从「白透明」翻成「黑透明」；大图遮罩刻意保持深色（看图是暗房场景）。另在 <head> 加一段早期脚本先读 localStorage 定 data-theme，否则主脚本在 body 末尾才跑，浅色用户会看到「先黑一下再变白」。还设了 color-scheme，让原生控件（input/range/滚动条/复选框）跟着变白。
-// @changelog    v5.1.0: 加载参数默认值改为 一次拉3页 / 补到5屏 / 低于4.5屏补（含 6 处 fallback 同步）；性能优化——归因实验发现 syncMore 独占重渲染 86% 成本（每卡「读clientHeight→写临时样式→读scrollHeight→还原」读写交替强制同步布局，400卡=800+次 layout thrashing）。改为 ①溢出结果按 id+卡宽+正文长度 缓存，数据未变直接命中零测量；②未命中的批量测，读写分趟，强制布局从 2N 降到 2；③改列数/窗口尺寸时整体失效。实测 400 条：首次渲染 413→102ms，无变化重渲染 286→35ms（8倍），488ms 长任务消失；按钮显隐判定 4 轮（首次/缓存/宽卡/窄卡）与 clamped 真值 100% 一致。
-// @changelog    v5.0.3: 紧凑模式卡片边界不清——旧写法是 column-gap:0 + 卡片透明无边框，只靠相邻选择器 .card+card 的 border-top 画一条 5% 白的线。两个问题：①5% 白叠在深色底上几乎看不见；②相邻选择器匹配的是 DOM 顺序不是视觉位置，columns 分栏后左右并排的两张卡往往不是 DOM 相邻，所以横向根本没有界线。改成发丝线网格：容器铺一层分隔色 rgba(255,255,255,.16)，卡片之间留 2px 缝（列间 column-gap、行间 margin-bottom），缝里透出的就是分隔线；卡片本身给实色底 var(--card)。实测横竖缝隙均为 2px、分隔色 (50,52,56) 与卡片底 (22,24,28) 差 28 肉眼可辨；常规模式不受影响（仍是 grid+12px gap）。注意分隔色不能太暗：rgba .10 只有差 13，看不见。
-// @changelog 更早的更新记录（v2.9.7 ~ v5.0.2 共 41 条）见同目录《交接文档-B站图文聚合器.md》，含每版的根因、实测数据与踩坑编号。此处只保留最新三版，避免文件头过长。
+// @changelog 更早版本的完整更新记录（v2.9.7 ~ v5.12.4 共 69 条，含每版根因与实测数据）见同目录 CHANGELOG.md。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
 // @match        https://space.bilibili.com/*
@@ -2145,7 +1986,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.12.7</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.12.8</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -8090,5 +7931,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   setInterval(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.12.7] 已加载。修复收藏集菜单点击穿透（mousedown 抢跑导致 click 落空）。');
+  console.log('[B站图文聚合器 v5.12.8] 已加载。');
 })();
