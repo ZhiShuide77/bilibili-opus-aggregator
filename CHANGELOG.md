@@ -14,6 +14,7 @@
 
 | 版本 | 一句话 |
 |---|---|
+| v5.13.13 | 补完创作者 uid 链路 + 修缓存被 DOM 扫描降级 + blackboard 地址整批没进缓存（5 处守卫） |
 | v5.13.12 | 创作者昵称修好了：真数据源是 act/basic/v2 的 act_title（「UP名·作品名」） |
 | v5.13.11 | 收藏集头部改两行：作品名+创作者昵称（可点跳主页），返回图文挪到状态行，只要文字不要头像 |
 | v5.13.10 | 修「加载一部分后不再加载」：has_more 空页误判到底 + busy 永久卡死 |
@@ -106,6 +107,74 @@
 
 ## 详细记录
 
+### v5.13.13
+
+【补完创作者链路 + 修「复制链接又变回拼接地址」——顺带查出两处一直没通的老断点】
+
+上一版（v5.13.12）把数据源换对了（`module/list` 的 `creator.relate_users`），但**只改到外层就断了**：内层 `renderDlcCreator` 仍拿 `ownerMid` 跳主页，而 `ownerMid` 是「这个收藏集登记在哪个 UP 名下」——别人的收藏集时它是来源 UP，**点创作者会跳错人**。
+
+#### ① 创作者 uid 真正贯通
+
+```
+module/list -> data.creator.relate_users[0] = {uid, nickname}
+  -> 回执 biliAggDlcResult{ upName, upMid }
+  -> 内层写回 DLC_LIST.creatorName / creatorMid
+  -> 点昵称跳 space/{uid}
+```
+
+新增 `cacheCreator()` 把昵称 + uid 写进 `bili_opus_agg_dlc_links`，刷新后免重取。
+
+#### ② 守卫与正则不一致：blackboard 地址整批没进缓存
+
+`cacheDlcLinks` 的白名单守卫写 `indexOf('act_id=')`，但下一行解析正则 `[?&](?:id|act_id)=(\d+)` 本来就认 `id=`。而 B 站官方分发的收藏集地址正是 blackboard 形态（`?type=dlc&id=111370&lottery_id=111371`）——**守卫先跳过它，正则永远轮不到执行**。同类不一致共 5 处，统一改为 `hasActIdParam()`。
+
+⚠️ 不能简单写成 `indexOf('id=')`：`'lottery_id='` 本身含子串 `id=`，那样判断恒真、守卫形同虚设。必须锚定在 `?` 或 `&` 之后（且不能用正则——模板字符串会吞反斜杠）。
+
+#### ③ 缓存被 DOM 扫描降级（我先修错、后纠正）
+
+`cacheDlcLinks()` 每 1.5 秒扫一次 DOM，命中就整条重写缓存对象，丢掉 `url` / `ownerName` / `creatorMid`。我第一版改成「新值优先」（`f.url||prevUrl`），**差分实测反而更糟**：动态卡片上的链接是 h5 形态，于是每轮扫描都用 h5 地址**覆盖掉**原本更好的 blackboard 原始地址。
+
+正确规则 = **不降级合并 + blackboard 优先升级**：
+
+```
+已有 blackboard + 扫到 h5  -> 保持 blackboard（不降级）
+已有 h5       + 扫到 BB    -> 升级为 blackboard
+mid 传空                   -> 保留原归属（此前会被抹成空串 -> 「收藏集突然找不到 / 串到别人名下」）
+```
+
+#### ④ `dlcPairFromDetail` 从来没带出过原始 URL
+
+`hit = { actId, lotteryId }` 少了 `url`，于是 `saveDlcCache` 里的 `hit.url` 恒为 `undefined`——**「从 opus/detail 的 jump_url 发现收藏集」这条路径从未存下原始地址**，v5.12.5 声称修好的能力在这里其实是断的。补上 `url`，并只在整串确实是 URL 时才记（正文里拼的半截文本不算）。
+
+#### 实测（真机 headless Chrome + CDP）
+
+```
+T1 外层扫描 26 秒 / ~17 轮：url(blackboard)、ownerName、mid 全保留，且 at 时间戳不再变化（不再抖动重写）
+T2 创作者块 hidden=false text=沐霂是MUMU呀 cursor=pointer
+   真实鼠标点击 -> space.bilibili.com/1878154667/   <- 创作者本人；ownerMid 故意设成 999999 作诱饵
+T3 二次推送清单后创作者块仍在（mergeDlcList 已合并 creator* 字段）
+T4 全新页面无 creatorMid -> 退到 search.bilibili.com/upuser?keyword=仅昵称UP
+T5 畸形 hash #only=%&name=%E4 -> 页面正常渲染，无异常
+```
+
+缓存合并逐情形验证：
+
+| 场景 | 结果 |
+|---|---|
+| 空缓存写 blackboard | BLACKBOARD ✅ |
+| 已有 blackboard 再来 h5 | 仍是 BLACKBOARD（未降级）✅ |
+| 已有 h5 后来 blackboard | 升级为 BLACKBOARD ✅ |
+| `saveDlcCache` 时 mid 传空 | 保留原 777，ownerName/creatorMid 未被抹 ✅ |
+| mid 传新值 888 | 显式新归属优先 ✅ |
+| 无 mid 且无原值 | 不入库（沿用 v5.10.6）✅ |
+| 半截文本含 `act_id=123&lottery_id=456` | 不误判为 URL，返回 null ✅ |
+| `lottery_id=0` 脏数据 | 仍被拒 ✅ |
+
+#### 一个自己写坏又修回的过程
+
+改守卫时用批量替换，误把注释写成**未闭合的 `/*`**——它位于 `STANDALONE_HTML` 模板字符串内，把下面的 `var m1/m2` 整段吞进注释，而 `node --check` 只检查外层 JS、**看不见模板里的这个错**（外层照样通过）。是单独编译内层脚本 + 真机行为异常才暴露的。教训：改内层模板必须单独编译内层，光靠 `node --check` 会漏。
+
+---
 ### v5.13.12
 
 【修「创作者昵称不显示」——找到真正的数据源】

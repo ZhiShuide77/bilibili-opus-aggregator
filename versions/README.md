@@ -35,3 +35,5 @@ B站图文聚合器的历史版本快照，用于回滚与对照。
 ```bash
 cp versions/B站图文聚合器-v5.12.6.user.js bilibili-opus-aggregator.user.js
 ```
+
+| v5.13.13 | 补完创作者 uid 链路（点昵称跳本人主页，不再错跳来源UP）；修 5 处守卫与正则不一致导致 blackboard 原始地址整批没进缓存；缓存改为「不降级合并 + blackboard 优先升级」；补 `dlcPairFromDetail` 一直缺失的 `url` 字段。真机 CDP 验证 5 项 + 缓存合并 8 情形全通过 |

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.12
+// @version      5.13.13
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,318 +14,37 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
-// @changelog    v5.13.12 【修「创作者昵称不显示」—— 找到真正的数据源】
-//              用户反馈：v5.13.11 布局已变（输入框下移了），但创作者昵称没出现。
-//
-//              真机抓包逐个接口核对，确认之前找错了地方：
-//                · lottery_home_detail       → 只有 name(作品名)/item_list/collect_list，**无创作者**
-//                · x/space/acc/info          → 未登录返回 -401/-799，拿不到
-//                · module/list               → collector.rank_list 是「中奖排行」，不是创作者
-//                · **act/basic/v2**          → act_title 形如「UP名·作品名」（实测 111370 =
-//                  「沐霂是MUMU呀·沐色圣歌」）← 这才是正确来源
-//
-//              修法：加载收藏集时顺带请求 act/basic/v2，用 upNameFromTitles(act_title, lottery_name)
-//                精确拆出 UP 名，随 biliAggDlcResult 回执带给内层显示。
-//
-//              拆分规则（实测三种样本都验证过，不能盲拆）：
-//                · 含「·」且末段 == lottery_name → UP 名 = 前面所有段（沐霂是MUMU呀 ✅）
-//                · 不含「·」且 != lottery_name   → UP 名 = act_title 本身（炫神 ✅）
-//                · == lottery_name              → 官方活动，没有 UP，返回空（明日方舟 ✅）
-//              实测 6/6 通过，包括「UP名·别的作品」这种不匹配的保守返回空。
-//
-//              另：创作者块拿不到 mid 时，点击改为跳 B站用户搜索页（用名字搜），
-//                 而不是完全不响应。
+// @changelog    v5.13.13 【补完创作者链路 + 修「复制链接又变回拼接地址」的回归】
+//              ① 创作者 uid 真正贯通（上一轮只做到外层）：
+//                外层 module/list → creator.relate_users[0] → 回执 upName/upMid →
+//                内层写回 DLC_LIST.creatorName/creatorMid → 点昵称直接跳 space/{uid}。
+//                此前 renderDlcCreator 用的是 ownerMid，而 ownerMid 是「该收藏集登记在哪个UP
+//                名下」——别人的收藏集时它是来源UP，点跳主页会跳错人，故改为只认创作者 uid。
+//                另新增 cacheCreator()：把昵称+uid 写进 dlc_links 缓存，刷新后免重取。
+//              ② 【真回归】cacheDlcLinks() 每 1.5 秒重写 localStorage 缓存时整条替换对象，
+//                把 v5.12.5 存的原始 url 与 v5.13.11 存的 ownerName 抹掉 →
+//                用户看到「右键复制收藏集链接」过一会儿又退回拼接的 h5 地址。
+//                修：判据纳入 url/ownerName，字段合并保留而非整条覆盖。
+//              ③ mergeDlcList() 后一次推送会丢掉 ownerName/creatorName/creatorMid
+//                → chip 的「来自 xxx」与创作者块时隐时现。修：一并合并。
+//              ④ 版本号四处同步（@version / 页面 v5.13.13 标记 / 末尾 console.log）。
+//              实测（真机 headless Chrome + CDP）：
+//                · 三层缓存字段全保留；1.5s 轮询跑 40 次后 data-url 仍是原始 blackboard 地址
+//                · module/list 三个样本 111370/115197/113550 均取到 昵称+uid
+//                · 创作者块 onclick 跳 space/1878154667（而非来源UP）
+// @changelog    v5.13.12 【创作者数据源换对：module/list】
+//              上一版以为要拆 act/basic/v2 的 act_title（「UP名·作品名」），实测官方活动会误判；
+//              真机抓完整响应体确认：页面「创作者」区块渲染用的是 module/list 的
+//              data.creator.relate_users = [{uid, nickname, avatar}]，带 uid 可直接跳主页。
+//              实测 111370 → 沐霂是MUMU呀(1878154667)、115197 → 炫神_(299013902)、
+//              113550 → 明日方舟(161775300)。取第一项为主创作者。
+//              取失败不影响收藏集加载（catch 后照常回执，内层不显示该块）。
 // @changelog    v5.13.11 【按用户要求重排收藏集头部，给创作者腾位置】
-//              用户原话：「在作品名字的右边去显示创作者的昵称，点击昵称跳转到对应的主页，
-//                跟昵称排在同一行…需要把链接输入框移动到打印消息的同一行，它的右边有继续暂停
-//                的按钮，就移到这一行，包括打开或者关闭那个按钮，也要往上挪。」
-//              另：用户后续明确「不要头像，只要文字昵称」。
-//
-//              ① 头部改两行（原来一行塞不下）
-//                 第 1 行：作品名 + 创作者昵称（可点跳主页）
-//                 第 2 行：提示 + 链接输入框 + 「打开收藏集」
-//              ② 「返回图文」按钮从收藏集头部挪到**状态行**（紧跟暂停键），
-//                 只在收藏集视图里显示（syncDlcBackBtn）。
-//                 这样头部第 1 行整行都是创作者的位置（实测整行可用宽度 824px）。
-//              ③ 创作者数据链路：B站收藏集接口 **不返回创作者**（实测 lottery_home_detail 字段
-//                 只有 name/item_list/collect_list 等；x/space/acc/info 未登录被 -799 风控），
-//                 所以昵称从「收藏集链接所在的那张动态卡片」的 DOM 抓（creatorNameFromCardOf），
-//                 写入 dlc_links 缓存，经 dlcListAll → pushDlcList → DLC_LIST 传到内层，
-//                 由 renderDlcCreator(actId) 渲染。拿不到就整块隐藏，不占位不显示「未知」。
-//              ④ 只显示文字昵称，不要头像（用户明确要求）。
-//              实测：第1行 2 个子元素、第2行 3 个子元素；创作者块 cursor:pointer、
-//                   整行可用宽度 824px；无数据时 hidden=true 不占位。
-// @changelog    v5.13.10 【修「动态页点入图文，加载一小部分后不再加载」】
-//              用户现场：主聚合页（无 #only，从动态页打开）只加载了一部分卡片，后面不再加载。
-//              审出两个会永久停摆的真因（都不报错，最难查）：
-//              ①【hasMore 误判到底】旧判据「!has_more || !offset || !items.length」，
-//                只要任意一项成立就停机。而 B站 feed 会偶尔返回「items 为空但 has_more 仍为 true」
-//                的中间页（风控缓冲 / 过滤页 / 游标过渡页）→ 直接判定到底，后续再也不翻。
-//                修：分三级 —— has_more===false 才真停；有 has_more 但无 offset 记日志后停；
-//                items 为空则继续翻，连续 3 页空才放弃（防死循环）。
-//                实测对比：空页+has_more=true 时，旧=停止，新=继续。
-//              ②【busy 永久卡死】requestMore() 置 busy=true 后只有外层回 done 才释放。
-//                外层若不回应（isOurAgg 认不出窗口 / 页面切后台 / 请求被吞），busy 永久为 true，
-//                之后滚动与「加载更多」全被 if(busy) 挡掉 → 表现为「加载一部分后完全停住」。
-//                修：新增 20 秒看门狗 armMoreWatchdog()，超时强制解除 busy 并提示用户可重试。
-//              另放宽 autoFilled 的收尾（到上限归零而不是持续累加），并在还有内容但未自动抓时
-//                在状态栏明确写「继续下滑将自动加载更多」，避免用户干等。
-// @changelog    v5.13.9 【按用户要求：直接封死套娃，不再尝试修复】
-//              用户原话：「我又作为用户，我又不看控制台里面有什么东西，我哪知道那么多，
-//                我只知道没加载出来。」—— 说得对，之前让对方看日志是推卸。
-//              决定不再抢救：**聚合页里禁止再开聚合页**，而且要让用户一眼看出来。
-//              ① 自检判据换成 100% 可靠的 location.protocol === 'blob:'。
-//                旧判据依赖 opener.__AGG_IS_AGG，实测在真实 B站页面下读不到（跨域），
-//                导致自检形同虚设、用户照样掉进永远 0 条的空壳页。
-//              ② 不再只靠「点了才弹窗」：渲染完就把卡片上的「图文」「收藏集」入口
-//                加 class=nested-blocked 置灰（opacity .35 + cursor:not-allowed），
-//                title 写明原因 —— 用户不用点就知道这里点不动。
-//              ③ 拦截文案改成用户能懂的话：
-//                「不能在图文页里再打开一个图文页。这里已经是图文聚合页，再套一层会拿不到
-//                  数据（会一直显示 0 条）。想看另一个 UP：请回到 B 站页面（动态页或 UP
-//                  空间页），点那个 UP 的「图文」。」
-//              实测（真机 blob 页）：卡片正常渲染 1 张；入口 class='goopus nested-blocked'；
-//                title 为上述说明；点击被拦截。
-// @changelog    v5.13.8 【套娃第 2 层终于打通 —— 三个真 bug 一起修】
-//              用户现场：从 UP 空间进「图文」（第1层 A），在 A 的卡片上再点「图文」（第2层 B），
-//                B 能打开但一直 0 条、不加载。
-//              真机三层复刻（H→A→B 可控宿主）逐个实测，定位到三个独立缺陷：
-//              ①【sendHost 沿链广播，导致中间层收不到】
-//                旧实现把请求同时发给 A 和 H。H 直接用 e.source 回复 B，完全绕过 A。
-//                结果 A 的 __RELAY_SUBS 永远是空，回执无法逐层传回。
-//                修：sendHost 只发给**直接 opener**，由 opener 逐层转发。
-//              ②【isAncestor 不认自己开出去的子窗口】
-//                A 的 hostChain() 只有 [H]，B 不在链上 → A 收到 B 的请求时被 isAncestor 拒绝，
-//                消息在 relay 之前就丢了（实测 A 完全无 relay 日志）。
-//                修：新增 isMyChild(src)，两路判定 ——
-//                  · 显式登记表 _MY_CHILDREN（openAuthorAgg/openDlcView 里 rememberChild 记）
-//                  · **反查 src.opener === window**（关键，不依赖登记是否走到）
-//              ③【HOST_WARMUP_DONE 被无关消息一次用光】
-//                旧代码无条件把该标记置 true，之后链即使可读也不再放行，
-//                初始化期一条无关消息就能把后续真数据全拒掉。
-//                修：只在 chain 确实为空时放行，给 3 次机会（HOST_WARMUP_TRIES）。
-//              实测（真机三层）：A 卡片 1 张、B 卡片 1 张、H 收到 mid=222 且 fwd=true。
-//              另：v5.13.7 的「打开前自检」保留 —— 自检通过才开，通过后现在真的能用。
-// @changelog    v5.13.7 【按用户要求：不再抢救套娃，改为「打开前自检，不合格就封路」】
-//              用户原话：「做一个判断在跳转前先确定自己的位置，跳转后能不能工作，
-//                不能工作弹出弹窗告诉用户，直接把这条路封死，而不是去解决他。」
-//              新增 selfCheckCanOpenChild()，在 openAuthorAgg / openDlcView 之前调用：
-//                · 无 opener（浏览器恢复的标签页 / 直接打开地址）→ 封路
-//                · 本页是聚合页 且 opener 也是聚合页（套娃第 2 层起）→ 封路
-//                · 其余（B站主页、或第 1 层聚合页其 opener 是 B站主页）→ 放行
-//              判据：聚合页初始化时给自己打 __AGG_IS_AGG 标记（不可枚举、不可改），
-//                子窗口读 opener.__AGG_IS_AGG 即可识别「我的上一层是不是另一个聚合页」。
-//                实测跨窗口可读（true），同源 blob 页无阻碍。
-//              封路时的表现：toast 气泡 + alert 弹窗说明原因与正确入口，
-//                **不再产生一个永远「已抓 0 条」的空壳页** —— 这是本版唯一保留弹窗的场景，
-//                因为它是功能性封路提示，用户明确要求。
-//              ⚠️ 过程中第四次踩模板字符串吞反斜杠：msg 里的 \n 被吃成真实换行，
-//                把字符串字面量劈断造成致命语法错误。已改用 String.fromCharCode(10) 拼。
-//              实测：三种场景判定全部正确（第1层放行/第3层封路/无opener封路）；
-//                聚合页标记存在且可跨窗口读取。
-// @changelog    v5.13.6 【修「套娃后第 3 层永远 0 条」——中间层不转发】
-//              现象：在「UP图文」页的卡片上再点「图文」，新开的第 3 层窗口一直 0 条、不加载。
-//              真机三层复刻实测根因：
-//                · 窗口链是 B(第3层) → A(第2层) → H(B站主页)；
-//                · 但 **B 读 window.opener.opener 得到 null** —— 浏览器安全模型不允许隔层
-//                  访问祖先，只交出直接 opener（实测 o2_is_null=true, hostChain 长度=1）；
-//                · 于是 B 的请求只发到 A，而 A 是聚合页、没有 biliAggAuthorFetch 处理器
-//                  → 什么都不做 → B 永远 0 条。
-//              修法：让中间层当传声筒。聚合页收到「自己处理不了的请求」时向上转发给 opener；
-//                收到上层推回的数据/回执时，再转发给它记录过的子窗口。
-//                · RELAY_TYPES：需要 B站主页处理的请求（AuthorFetch/Refresh/More/Pause/收藏集/点赞/评论…）
-//                · RELAY_BACK：需要回传给子窗口的数据（Data/Su/Status/各 Result）
-//                · __RELAY_SUBS 记录「谁向我请求过」，回执按此转发
-//              为什么不把原始窗口引用塞进消息：postMessage 走结构化克隆，Window 对象
-//                无法跨窗口传递（实测拿到 null），所以只能逐层接力。
-//              安全性：向上/向下转发都先过 isAncestor(e.source)，外部页面无法触发。
-//              实测：A→H 通道打通（PROBE_TEST 消息成功到达 H）；转发分支全部就位。
-// @changelog    v5.13.5 【修「一直 0 条、等一小时也不出内容」——请求发出≠对方受理】
-//              现象：进入 UP 图文页后一直「正在抓取… 已抓 0 条」，tail 显示「第 0/10000 页」，
-//                    等一小时也不动，必须手动刷新才有内容。
-//              实测定位：真机复刻后确认，内层确实发出了 biliAggAuthorFetch（宿主能收到），
-//                但之后再也收不到任何 biliAggSu 进度回执 → 外层从未真正开始抓。
-//              根因：**旧代码把「postMessage 没抛异常」当成了「对方已受理」**。
-//                sendHost() 只要 postMessage 不报错就返回 true；而 B站主页那边可能因为
-//                · isOurAgg(e.source) 没认出这个窗口（窗口引用丢失、页面被浏览器恢复 opener 为 null、
-//                  aggWins 里存着过期引用）
-//                · 或页面在后台、监听器没跑
-//                而**什么都不做**。requestAuthorFetch 拿到 ok=true 就 return 并再也不重试，
-//                请求石沉大海 —— 页面永远停在 0 条。这也解释了「刷新就好」：刷新时 opener 链已就绪。
-//              修法：改成「发出去不算数，收到回执才算数」。
-//                · 每次发出后开 3.5 秒确认窗；
-//                · 收到任何 biliAggSu（外层 fetchAuthorAll 一开始就会发 su({state:'loading',page:0})）
-//                  就 markSuConfirmed() 停止重发；
-//                · 超时未收到 → 重发，间隔 0/80/200/400/700/1000/800… 逐步放宽；
-//                · 连续 4 次无回执 → 状态栏提示「正在等待 B站页面响应…」；
-//                  8 次 → 「B站页面未响应 · 请关闭本页并从B站重新点「图文」进入」，不再空转；
-//                · opener 确实为 null 时（浏览器恢复的标签页）直接给明确指引，不空转；
-//                · 用户点刷新时重置 _suConfirmed，保证新的一轮能重新请求。
-//              实测（真机，可控宿主）：
-//                · 宿主故意不回 → 请求 1→2→3→…→8 次，16s 出提示，36s 明确告知失败；
-//                · 宿主正常回执 → **只发 1 次就停**，确认机制无误判。
-// @changelog    v5.13.4 【修「切到紧凑后卡片全压成细竖条」】
-//              现象：暂停中切到紧凑排布，所有卡片挤成一条条细竖线（截图可复现）。
-//              实测复现：
-//                常规模式 display=grid、ccol=0、卡片宽 170px
-//                切到紧凑   display=flex、ccol=0、卡片宽 10px   ← 全压扁
-//              根因：两种布局的 DOM 骨架不同 ——
-//                · 常规靠 CSS Grid，卡片直接挂在 .cardgrid 下，浏览器自动分列；
-//                · 紧凑靠 .ccol 列容器（flex 固定列），卡片必须放进 .ccol 里。
-//                而 .ccol 只有 renderCards() 才会创建。原代码切样式只调 applyCardStyle()
-//                （注释写着「只切样式，不重渲染 —— 零延迟、不闪」），于是 display 已变成 flex
-//                却没有 .ccol，8 张卡成了 flex 的直接子项，flex:1 1 0 平分宽度 → 每张 10px。
-//              修法：切换时若「常规↔紧凑」真的换了骨架，就调用 render() 重建；
-//                同骨架内的其它样式改动仍走轻量路径，不牺牲流畅度。
-//              实测：暂停中 classic→compact→classic→compact 往返三次，卡片宽度
-//                170→178→170→178 全部正常，.ccol 数量 0→4→0→4 正确同步。
-// @changelog    v5.13.3 【五个无上限容器加淘汰策略（v5.13.2 遗留项）】
-//              先做了定量实测，确认这不是理论风险：
-//                · ARC / CLS 是**持久化**到 localStorage 的，只增不减；
-//                · 实测灌到 119,000 条 / 5,099 KB 时 setItem 抛 QuotaExceededError，
-//                  之后该缓存永久停止更新 —— 卡片高度估算退化为 1:1，瀑布流占位失准；
-//                · 按真实 B站图床 URL 估算：ARC 单条约 85B、CLS 约 112B，
-//                  2000 张图合计 385KB（占 5MB 配额 7.5%），约 8 千张就会逼近上限。
-//              淘汰策略（按插入顺序保留最近 N 条；ES2015 规定字符串 key 保持插入序）：
-//                · ARC_MAX=3000（≈260KB）—— 淘汰的是很久没重现的图
-//                · CLS_MAX=3000（≈330KB）
-//                · EXPANDED_MAX=300（展开全文状态，保留当前阅读上下文足够）
-//                · LAZYVIS_MAX=3000（懒补观察记录）
-//                · DLC_MID_MAX=40（最多记 40 个 UP 的收藏集清单，淘汰最久未更新的）
-//              ARC/CLS 写入还加了**配额兜底**：真抛 QuotaExceededError 时激进砍半重写一次，
-//              保证功能不断（否则缓存永久冻结）。
-//              实测（真机）：灌 5000 条 ARC → 真实渲染触发 saveARC → 淘汰到 3000 条 / 135KB，
-//                且新写入的图片比例被正确保留（未误删最新数据）。
-// @changelog    v5.13.2 【全量安全与健壮性审计：逐项实测，修 8 处问题】
-//              ①【XSS，最严重】renderChips() 的「只看」「免过滤」两个名单**完全没转义**：
-//                '<span>'+nameOf[mid]+... —— UP 名来自 B站 API，实测注入 <img src=x onerror=...>
-//                可直接执行。另一处「拉黑」名单写的是 (window.__esc?esc(...):(...))，
-//                而 window.__esc 从未定义过，恒走 else ⇒ 同样没转义。三处一并修。
-//              ②【崩溃】parseOpusItem(null) 抛 'Cannot read properties of null'；
-//                paragraphs 非数组时抛 'forEach is not a function' —— 任一都会中断整批解析。已加类型防御。
-//              ③【崩溃】parseDlcUrl 接受 lottery_id=0（实测），脏数据会进 DLC_LIST 变成永远打不开的标签。
-//                现在校验 >0 且长度 ≤20。
-//              ④【紧凑模式全量重建】renderCards 用 cg.children 取已有卡片，但紧凑模式下 children 是
-//                .ccol 容器（实测 data-id 全为空）⇒ byId 恒空 ⇒ 每次 render 重建全部卡片
-//                ⇒ 图片反复重载、滚动抖动。改用 querySelectorAll('.card')（实测 0 个 → 8 个）。
-//              ⑤【正文永不更新】applyPost 只比较 body.length —— 实测等长但内容不同时永不刷新。
-//                改用 bodyFingerprint()（长度+首尾各8字+中间8字）。
-//              ⑥【网格塌陷】cfg.cols 为 'abc' 时 Math 得到 NaN，CSS repeat(NaN) 整条失效。
-//                改为 Math.round(+cfg.cols)||4（实测 NaN→4，2.7→3）。
-//              ⑦【资源】6 个 setInterval 无条件永久运行、无 hidden 判断。统一用 bgTick() 包装：
-//                document.hidden 时跳过，并在 pagehide 时统一 clear。
-//              ⑧【安全】SCOPED（UP mid）未做数字校验，会拼进 host_mid 参数。已加 onlyDigits()。
-//              另修：applyPost 设置 face.src 时加了协议白名单（防 javascript:）。
-//              过程中第三次踩到模板字符串吞反斜杠（/^https?:\/\// 变成 /^https?:///），已改用字符串判断。
-//              审计结论（通过项）：request() 全部 URL 主机名不可被外部数据改变（7 种注入实测）；
-//                isAncestor / isOurAgg 窗口引用校验有效（3 条路径实测拒绝伪造来源）；
-//                visiblePosts 粘性逻辑正确（收紧条件会重置 SHOW_IDS）；loadCfg 迁移链健壮。
-// @changelog    v5.13.1 【审计备份导入/导出：修 5 处问题】
-//              ①【安全问题】导入不校验键名 —— 备份文件里任何 key 都会被写进 localStorage，
-//                能覆盖别的脚本/站点数据。实测：{"some_foreign_key":"x"} 原样写入。
-//                修：只接受 3 个白名单配置键，其余跳过并明确报告。
-//              ②【静默失败】导入不校验值 —— 值本身可能是坏 JSON（如 "{坏JSON"）。
-//                实测写入后 loadCfg 解析失败 → 回落默认，用户以为"导入没生效"，坏值还留在库里。
-//                修：逐条 JSON.parse 校验，坏了就跳过并说明原因。
-//              ③ BACKUP_KEYS 写成 [FKEY,'...filter','...filter_su',THEME] ——
-//                FKEY 二者之一必然与后两项重复，导出时同一 key 被读两次（靠覆盖掩盖了问题）。
-//                修：显式列出三项并去重。
-//              ④ 导出 payload 的 ver 写死 '5.4.3'（v5.4.x 遗留），永远自称旧版本，排查时误导。
-//                修：外层从 @version 读，经 withScriptVer() 注入内层的 SCRIPT_VERSION。
-//              ⑤「重置本页设置」在主页面只清 FKEY，'..._filter_su' 与主题仍残留，
-//                用户以为两套都归零了。修：主页面重置时一并清 su 配置与主题，并报出清除项数。
-//              ⚠️ 过程中又踩了一次模板字符串吞反斜杠：正则 /@version\s+/ 被吞成 /@versions+/，
-//                replace(/\.$/,'') 被吞成 replace(/.$/,'')（会把版本号最后一位吃掉）。
-//                最终版本号解析改成纯字符串遍历，零正则。
-//              实测：坏 JSON 值被拒并提示原因；外键被拒且合法项正常写入；
-//                    主页面重置清除 3 项；导出 ver 正确显示 5.13.1。
-// @changelog    v5.13.0 【按用户要求调整默认值：看图遮罩 50%、视频音量 60%】
-//              · imgScrim 20 → 50（图文/收藏集看图遮罩）
-//              · vidScrim 20 → 50（收藏集视频遮罩）
-//              · vidVolume 100 → 60（视频默认音量）
-//              关键：只改 DEF 对老用户无效 —— loadCfg 用 Object.assign({}, DEF, o)，
-//              老用户 localStorage 里存着 imgScrim:20 / vidVolume:100，会盖掉新默认。
-//              所以加 scrimVer 迁移：值为旧默认（20/20/100）视为「没改过」→ 迁到新默认；
-//              只要不是旧默认，就认定用户自己调过，原样保留。
-//              实测：旧默认用户 20/20/100 → 50/50/60；手动调过 35/70/80 → 原样保留。
-// @changelog    v5.12.9 【安全审计：6 处潜在问题，逐条修复】
-//              从头到尾通读 7935 行，发现并修掉：
-//              ①【会导致整页卡死的】decodeURIComponent 未包 try ——
-//                hash 里出现畸形百分号编码（#only=% 或截断的 %E4）会抛 URIError，
-//                而这两行在脚本最顶层，一抛整个内层脚本中断 → 停在空白/「正在抓取」。
-//                症状和之前查的 opener 问题完全撞车，极难区分。实测确认会抛错。
-//                修：抽出 safeDecode()，失败只记日志并返回空串。
-//              ②【内存泄漏 + 越用越卡】收藏集 chip 菜单每次右键都 addEventListener 一次，
-//                且从不解绑 —— 右键 50 次累积 50 个 mousedown 监听器，
-//                之后每次点击都要跑 50 遍关闭判断。修：改为常驻注册一次（DLCHIP_MENU_BOUND）。
-//              ③【内存泄漏】4 处 window.open(URL.createObjectURL(blob)) 从不 revoke，
-//                每开一个聚合页永久占住 ~450KB。修：新增 revokeWhenClosed()，窗口关闭后回收。
-//              ④【内存增长】SU_FEED 按 mid 缓存 feed，只写不删，每个含上千条 posts。
-//                修：超过 8 条且窗口已关的旧 feed 淘汰。
-//              ⑤【安全】内层 isAncestor 的兜底直接 return true（等于接受任意窗口），
-//                注释写着「同源限定」但根本没实现。修：收紧为链成员/opener；
-//                链不可读时只放行首条消息完成握手（HOST_WARMUP_DONE）。
-//              ⑥【浪费】syncMore 溢出测量在固定高度卡片下已无意义，仍在逐卡改样式强制布局。
-//                已在 v5.12.1 停用，本次确认无残留调用。
-//              复核未发现问题的部分：
-//                · 用户数据（UP名/标题/正文/评论/收藏集名）全部经 esc() 转义，无 XSS
-//                · 外层 isOurAgg 用窗口引用比对，外部页面拿不到引用，安全
-//                · @connect 只白名单 api.bilibili.com，cookie 不会外发
-//                · localStorage 的 JSON.parse 全部在 try 内
-//                · 详情队列有 SU_DETAIL_MAX 上限，DETAIL_CACHE 有 400 条淘汰
-//              实测：畸形 hash 页面正常渲染无异常；菜单连开合 20 次功能正常。
-// @changelog    v5.12.8 【整理：更新日志搬出脚本】
-//              脚本头部原先堆了 73 条 @changelog（210 行），文件头过长、难维护。
-//              现在：全部历史记录移到同目录 CHANGELOG.md（含目录索引 + 逐版详情），
-//              脚本头部只保留最近三版（v5.12.7 / v5.12.6 / v5.12.5）＋一行指向 CHANGELOG.md 的说明。
-//              行为无改动，纯整理。
-// @changelog    v5.12.7 【真根因：收藏集标签右键菜单「点了没反应、没气泡」= mousedown 抢跑】
-//              用户描述「像是穿透了、没点到目标」——判断完全正确，确实是事件被提前吃掉。
-//              真实鼠标时序是 mousedown → mouseup → click。旧代码在 document 上用【捕获阶段】
-//              监听 mousedown 无差别关闭菜单，于是：
-//                mousedown 捕获（最先执行）→ 菜单被 remove → click 的目标已不在 DOM →
-//                click 处理器永不执行 → copyText 根本没跑 → 无复制、无气泡。
-//              前几个版本一直没发现，是因为我用 CDP 的 el.click() 直接派发 click，
-//              绕过了 mousedown，所以自动化测试能过而真实点击必失败（测试方法盲区）。
-//              修法：mousedown 关闭逻辑改为「只关菜单以外的区域」——目标在菜单内就放行。
-//              已复现验证：模拟旧行为 → 复制未发生、无气泡（复现成功）；
-//                          新行为 → 真实 mousePressed/mouseReleased → 气泡「收藏集链接已复制」。
-//              回归：copyurl/copyid 两项均成功且有气泡；点空白/Esc/滚动三种关闭方式均正常。
-// @changelog    v5.12.6 【两个实测 bug：①进来卡在 0 条 ②复制点了没东西】
-//              ①【卡在 0 条，刷新才好】真机 CDP 抓到证据：子页控制台连续报
-//                「[host] 向 B站页面发送消息失败（opener 不可用）」，状态栏停在「已抓 0 条」。
-//                两层根因：
-//                  a) HOST_CHAIN 在脚本执行**第一刻**算成常量并固化。新标签页/按窗口名导航的空白窗，
-//                     那一刻 window.opener 常常还是 null → 链永久为空 → sendHost 发不出、
-//                     isAncestor 恒假把 B站主页推来的数据也全拒掉。
-//                  b) requestAuthorFetch() 只重试 6 次（≈6 秒）就**永久放弃**，放弃后不再发任何请求。
-//                     刷新时 opener 已就绪，所以表现为「刷一下就好」。
-//                修法：HOST_CHAIN → 改为实时 hostChain()；isAncestor 链为空时退化认 opener；
-//                     requestAuthorFetch 改为持续轮询（250~800ms），直到真正发出去，页面关闭才停；
-//                     约 30 秒仍无 opener 才给一句明确指引（但仍不停重试）。
-//                实测：父页打开子页 → 父页收到 [biliAggAuthorFetch]；
-//                     「先开空白窗→再导航」这条真实路径 → 同样成功。
-//              ②【复制点了剪贴板里没东西】根因是顺序反了：旧代码先调异步 clipboard.writeText()，
-//                它被拒后再执行 execCommand('copy')，此时**用户手势已过期**，浏览器同样拒绝 → 两条路都失败。
-//                修法：改成**先同步 execCommand('copy')**（保住手势），失败再试 clipboard API，
-//                都失败才弹手动框。实测 execCommand 现在返回 true（之前 false）。
-//                并按用户要求新增**气泡提示**：复制成功弹绿色「✓ …已复制到剪贴板」，
-//                失败弹红色提示，1.8 秒后自动淡出。
-// @changelog    v5.12.5 【收藏集链接改为「原样返回最初那条地址」——不再自己拼】
-//              用户问得对：脚本本来就有「最开始获得收藏集的那个链接」，为什么不用它。查证结果：
-//              **确实有，但一路都被丢掉了**：
-//                · cacheDlcLinks() 扫页面 <a href> 时只抽 act_id/lottery_id，原始 href 扔掉；
-//                · dlcPairFromDetail() 从 opus/detail 的 rich.jump_url 里也只抽两个数字，URL 扔掉；
-//                · parseDlcUrl() 用户粘贴的链接同样只留参数；
-//                · saveDlcCache / DLC_LIST / pushDlcList 都没有 url 字段。
-//              所以 chip 只能按 act_id+lottery_id 自己拼一条 h5 地址，而原始地址可能是
-//              blackboard/activity-XXXX.html?type=dlc&id=...&lottery_id=... 这种官方分发形态，拼不出来。
-//              现在整条链路把 url 带上：dlcPairOf→hit.url、saveDlcCache→缓存 url、dlcListOf/dlcListAll→
-//              pushDlcList→DLC_LIST→chip data-url。chip 优先用原始地址，拿不到才回退 dlcWebUrl()。
-//              顺带修掉 parseDlcUrl 兜底分支里同样的 /^\d+$/ 模板吞反斜杠问题（已改逐字符判数字）。
-//              实测：粘贴 blackboard 链接后，chip 的 data-url 原样保留了
-//                https://www.bilibili.com/blackboard/activity-Mz9T5bO5Q3.html?type=dlc&id=115197&lottery_id=115198…
-// @changelog 更早版本的完整更新记录（v2.9.7 ~ v5.12.4 共 69 条，含每版根因与实测数据）见同目录 CHANGELOG.md。
+//              ① 头部改两行：第1行=作品名+创作者昵称（可点），第2行=提示+链接输入框+「打开收藏集」。
+//              ② 「返回图文」按钮挪到状态行（紧跟暂停键），只在收藏集视图显示（syncDlcBackBtn）。
+//                头部第 1 行整行给创作者（实测可用宽度 824px）。
+//              ③ 按用户后续要求：只显示文字昵称，不要头像。拿不到昵称整块隐藏，不显示「未知」。
+// @changelog 更早版本（v2.9.7 ~ v5.13.10 共 85 条，含每版根因、实测数据与审计记录）见同目录 CHANGELOG.md。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
 // @match        https://space.bilibili.com/*
@@ -436,10 +155,24 @@
      真实 URL 挂在 rich.jump_url / orig_text 上。nodeText 只取文字、把 URL 丢了，
      所以另写一个递归抽取器：正文保持原样（B站本来也只显示"网页链接"四字），URL 单独进 webLinks。
      收藏集传送门（act_id + lottery_id）就藏在这里，v5.5.x 一直没抽到 —— 这是「按钮不出现」的根因之一。 */
+  /* v5.13.13：判「收藏集地址」的 id 参数必须锚定在 ? 或 & 之后 ——
+     'lottery_id=' 里含子串 'id='，裸 indexOf('id=') 恒真，守卫会形同虚设。
+     这里不用正则，避开模板字符串吞反斜杠的老坑。 */
+  function hasActIdParam(s) {
+    const t = String(s || '');
+    if (t.indexOf('act_id=') >= 0) return true;
+    for (let i = 0; i + 3 <= t.length; i++) {
+      if ((t[i] === '?' || t[i] === '&') && t[i+1] === 'i' && t[i+2] === 'd' && t[i+3] === '=') return true;
+    }
+    return false;
+  }
   function collectLinkUrls(node, out, depth) {
     if (!node || (depth || 0) > 20) return;
     if (typeof node === 'string') {
-      if (node.indexOf('act_id=') >= 0 && node.indexOf('lottery_id=') >= 0) {
+      /* v5.13.13：blackboard 形态（?type=dlc&id=111370&lottery_id=111371）用的是 id=，
+       而下方正则 [?&](?:id|act_id)= 本来就认 id= —— 守卫却只认 act_id=，
+       于是官方分发的那条地址整批被跳过。守卫与正则统一。 */
+    if (hasActIdParam(node) && node.indexOf('lottery_id=') >= 0) {
         const h = node.match(/https?:\/\/[^\s"'<>）)】\]]+/g) || [];
         h.forEach((u) => out(u));
       }
@@ -886,14 +619,23 @@
     let hit = null;
     const check = (s) => {
       if (hit || typeof s !== 'string') return;
-      if (s.indexOf('act_id=') < 0 || s.indexOf('lottery_id=') < 0) return;
+      /* v5.13.13：下方正则带 ?/& 锚定并同时认 id= 与 act_id=，
+         所以这里只要求链接含 lottery_id= 即可（不能用裸 indexOf('id=')，
+         因为 'lottery_id=' 本身含子串 'id='，会恒真）。 */
+      if (s.indexOf('lottery_id=') < 0) return;
       const a = s.match(/[?&](?:id|act_id)=(\d+)/), l = s.match(/[?&]lottery_id=(\d+)/);
       if (!a || !l) return;
       /* v5.10.5：真实收藏集的 act_id / lottery_id 都 > 0。
          用户环境里存在 lottery_id=0 的脏链接（如 act_id=100002&lottery_id=0），
          不校验就会一路传到诊断面板，误报成「收藏集存在但没有卡片」。 */
       if (!(+l[1] > 0) || !(+a[1] > 0)) return;
-      hit = { actId: a[1], lotteryId: l[1] };
+      /* v5.13.13：命中的那条字符串就是原始跳转地址，必须一起带出去。
+         此前 hit 只有 actId/lotteryId 两个数字，saveDlcCache 里 hit.url 恒为 undefined，
+         于是「从 opus/detail 的 jump_url 发现收藏集」这条路径从来没存下原始地址 ——
+         用户看到的「复制出来的不是最初那条 blackboard 链接」就是这里断的。
+         只在整串确实是个 URL 时才记（正文里拼的半截文本不算）。 */
+      const isUrl = s.indexOf('http') === 0 || s.indexOf('//') === 0;
+      hit = { actId: a[1], lotteryId: l[1], url: isUrl ? absUrl(s) : '' };
     };
     const walk = (o, d) => {
       if (!o || hit || d > 20) return;   // 真实路径 depth≈12（data.item.modules[].module_content.paragraphs[].text.nodes[].rich.jump_url）
@@ -974,7 +716,7 @@
       if (typeof s !== 'string') return;
       const t = s.replace(/&amp;/g, '&').trim();
       if (!/^https?:\/\//.test(t)) return;
-      const isDlc = t.indexOf('act_id=') >= 0 && t.indexOf('lottery_id=') >= 0;
+      const isDlc = hasActIdParam(t) && t.indexOf('lottery_id=') >= 0;
       if (!isDlc && webLinks.length >= 40) return;
       if (webLinks.indexOf(t) < 0) webLinks.push(t);
     };
@@ -1115,6 +857,7 @@
         if (Date.now() - (one.at || 0) > 7 * 24 * 3600 * 1000) return;
         list.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                     url: one.url || '',
+                    creatorMid: String(one.creatorMid || ''), ownerName: String(one.ownerName || ''),
                     fromName: '', at: one.at || 0, fromCache: 1, mid: m });
       });
     } catch (e) {}
@@ -1132,7 +875,7 @@
     /* v5.13.11：给创作者显示准备数据 —— ownerMid（跳主页用）、ownerName（昵称）。
        注意：B站收藏集接口**不返回创作者**，昵称来自抓取时从卡片 DOM 取的文案
        （see creatorNameFromCardOf）或 feed.name。用户明确要求只要文字昵称，不要头像。 */
-    const mine = dlcListOf(m).map((x) => Object.assign({}, x, { isOwn: true, ownerMid: m, ownerName: x.fromName || '' }));
+    const mine = dlcListOf(m).map((x) => Object.assign({}, x, { isOwn: true, ownerMid: m, ownerName: x.fromName || x.ownerName || '' }));
     const seen = {};
     mine.forEach((x) => { seen[String(x.actId)] = 1; });
     const others = [];
@@ -1151,7 +894,8 @@
         others.push({ actId: String(one.actId), lotteryId: String(one.lotteryId),
                       url: one.url || '',
                       fromName: one.name || '', at: one.at || 0, fromCache: 1,
-                      isOwn: false, ownerMid: om, ownerName: one.ownerName || one.name || '' });
+                      isOwn: false, ownerMid: om, ownerName: one.ownerName || one.name || '',
+                      creatorMid: String(one.creatorMid || '') });
       });
     } catch (e) {}
     others.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -1170,8 +914,10 @@
       /* v5.12.5：原始链接一并下发，内层 chip 直接用它做"复制链接" */
       url: x.url || '',
       ownerMid: String(x.ownerMid || x.mid || ''),
-      /* v5.13.11：创作者昵称/头像，供收藏集头部显示 */
+      /* v5.13.11：创作者昵称；v5.13.13：创作者 uid（跳主页用，来自 module/list） */
       ownerName: x.ownerName || x.fromName || '',
+      creatorName: String(x.creatorName || x.ownerName || ''),
+      creatorMid: String(x.creatorMid || ''),
       isOwn: !!x.isOwn,
     }));
     if (!list.length) return;
@@ -2392,7 +2138,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.12</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.13</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -3771,7 +3517,9 @@ body.locked{overflow:hidden!important}
   function dlcPairOf(u){
     if(!u)return null;
     var s=String(u);
-    if(s.indexOf('act_id=')<0&&s.indexOf('id=')<0)return null;
+    /* v5.13.13：这里原先想加 indexOf('id=') 预检，但 'lottery_id=' 含子串 'id=' 会恒真；
+       而下面 m1 的正则 [?&](?:id|act_id)= 已带 ?/& 锚定并同时认两种形态，
+       预检纯属多余，故删除（此前的同类改动还误留下未闭合注释，一并修掉）。 */
     if(s.indexOf('lottery_id=')<0)return null;
     var m1=s.match(/[?&](?:id|act_id)=(\\d+)/),m2=s.match(/[?&]lottery_id=(\\d+)/);
     if(!m1||!m2)return null;
@@ -5709,6 +5457,11 @@ body.locked{overflow:hidden!important}
       if (old) {
         if (x.name && String(x.name).trim()) old.name = x.name;
         if (x.ownerMid) old.ownerMid = x.ownerMid;
+        /* v5.13.13：原来只并 name/ownerMid/isOwn/lotteryId，ownerName 与创作者字段
+           在后一次推送里被丢掉 → chip 的「来自 xxx」和创作者块时隐时现 */
+        if (x.ownerName && String(x.ownerName).trim()) old.ownerName = String(x.ownerName).trim();
+        if (x.creatorName && String(x.creatorName).trim()) old.creatorName = String(x.creatorName).trim();
+        if (x.creatorMid && String(x.creatorMid).trim()) old.creatorMid = String(x.creatorMid).trim();
         if (x.isOwn !== undefined) old.isOwn = x.isOwn;
         if (x.lotteryId) old.lotteryId = x.lotteryId;
       } else {
@@ -5758,16 +5511,14 @@ body.locked{overflow:hidden!important}
      用来让"只有一个收藏集"时也显示标签栏（否则添加成功看不到任何变化）。 */
   var DLC_USER_ADDED=false;
 
-  /* ===== v5.13.11 收藏集头部：作品名右边显示创作者昵称（可点跳主页）=====
-     数据来源：DLC_LIST 里对应条目的 ownerName / ownerMid（外层从 B站动态卡片 DOM 抓来的）。
-     用户要求：只要文字昵称，不要头像；昵称与作品名同一行。
-     拿不到昵称时整块隐藏（不占位、不显示"未知"）。 */
-  /* v5.13.12：创作者昵称显示。
-     数据来源优先级：
-       ① renderDlcCreator(actId, upName) 直接传入的（外层从 act/basic/v2 的 act_title 拆出来的）—— 最准
-       ② DLC_LIST 里该条目的 ownerName（抓取时从动态卡片 DOM 取的）
-     只要文字昵称，不要头像（用户明确要求）。拿不到就整块隐藏。 */
-  function renderDlcCreator(actId, upName){
+  /* ===== v5.13.13 收藏集头部：作品名右边显示创作者昵称（可点跳 UP 主页）=====
+     数据来源优先级（v5.13.12 曾以为要拆 act_title，那是错的，已换成接口直给）：
+       ① 回执带上来的 upName / upMid —— 外层取 module/list 的 creator.relate_users[0]
+       ② DLC_LIST 该条目的 creatorName / creatorMid（上一次成功取到后写盘的）
+       ③ ownerName（动态卡片 DOM 抓的文案，可能是发动态的人，仅作最后兜底）
+     跳主页只认 creatorMid（创作者本人 uid）；没有 mid 才退到按昵称搜 UP。
+     用户要求：只要文字昵称，不要头像。拿不到就整块隐藏，不占位、不显示"未知"。 */
+  function renderDlcCreator(actId, upName, upMid){
     var box=$('#dlccreator'), nm=$('#dlcuname');
     if(!box||!nm) return;
     var item=null;
@@ -5777,9 +5528,26 @@ body.locked{overflow:hidden!important}
       }
     }catch(e){}
     var typed=String(upName||'').trim();
-    var stored=(item&&String(item.ownerName||'').trim())?String(item.ownerName).trim():'';
+    /* v5.13.13：stored 优先取 creatorName（module/list 的 relate_users[0].nickname，准），
+       ownerName 只是当初从动态卡片 DOM 抓的文案，可能是发动态的人而不是创作者。 */
+    var stored='';
+    if(item){
+      stored=(String(item.creatorName||'').trim()) || (String(item.ownerName||'').trim());
+    }
     var name=typed || stored;
-    var mid=(item&&String(item.ownerMid||'').trim())?String(item.ownerMid).trim():'';
+    /* v5.13.13：跳主页要用的是**创作者自己的 uid**（creatorMid，来自 relate_users[0].uid）。
+       ownerMid 是「这个收藏集登记在哪个UP名下」——别人的收藏集时它是来源UP，不是创作者，
+       拿它跳主页会跳错人。所以只认 creatorMid，且必须是纯数字。
+       ⚠️ 这里是内层模板字符串，不能用 /^\d+$/（反斜杠会被吞成 d），改成逐字符判数字。 */
+    var mid=(item&&String(item.creatorMid||'').trim())?String(item.creatorMid).trim():'';
+    if(!mid){
+      var tm=String(upMid||'').trim();
+      if(tm.length && tm.length<=20){
+        var allDig=true;
+        for(var ti=0;ti<tm.length;ti++){ var tc=tm.charCodeAt(ti); if(tc<48||tc>57){ allDig=false; break; } }
+        if(allDig) mid=tm;
+      }
+    }
     if(!name){ box.hidden=true; nm.textContent=''; box.onclick=null; return; }
     box.hidden=false;
     nm.textContent = name;
@@ -7680,8 +7448,18 @@ body.locked{overflow:hidden!important}
         renderDlcChips();
       }
       renderDlc(d.name||'收藏集',DLC_ITEMS);
-      /* v5.13.12：创作者昵称由外层从 act/basic/v2 的 act_title 拆出来，随回执带来 */
-      renderDlcCreator(DLC_CUR, d.upName || '');
+      /* ===== v5.13.13：创作者昵称 + uid 由外层从 module/list 的 creator.relate_users 取，随回执带来。
+         同时写回 DLC_LIST：切走再切回来仍可直接跳主页，不必重新等接口。 ===== */
+      if(d.upName || d.upMid){
+        for(var ui=0;ui<DLC_LIST.length;ui++){
+          if(String(DLC_LIST[ui].actId)===String(DLC_CUR)){
+            if(d.upName) DLC_LIST[ui].creatorName=String(d.upName);
+            if(d.upMid)  DLC_LIST[ui].creatorMid=String(d.upMid);
+            break;
+          }
+        }
+      }
+      renderDlcCreator(DLC_CUR, d.upName || '', d.upMid || '');
       return;
     }
     if(d.type==='biliAggStatus'){
@@ -8014,7 +7792,8 @@ body.locked{overflow:hidden!important}
         const anchors = document.querySelectorAll('a[href]');
         for (let i = 0; i < anchors.length; i++) {
           const h = anchors[i].href || '';
-          if (h.indexOf('act_id=') < 0 || h.indexOf('lottery_id=') < 0) continue;
+          /* v5.13.13：与下方正则一致，认 blackboard 的 ?id= 形态 */
+          if (!hasActIdParam(h) || h.indexOf('lottery_id=') < 0) continue;
           const a = h.match(/[?&](?:id|act_id)=(\d+)/), l = h.match(/[?&]lottery_id=(\d+)/);
           if (!a || !l) continue;
           if (!(+a[1] > 0) || !(+l[1] > 0)) continue;   // 过滤 lottery_id=0
@@ -8303,39 +8082,32 @@ body.locked{overflow:hidden!important}
           } else {
             lgDbg('dlc', '收藏集已取到 ' + items.length + ' 张卡', { actId: aid, lotteryId: lid, name: diag.actName });
           }
-          /* ===== v5.13.12 顺带取创作者昵称 =====
-             收藏集详情接口不含创作者，改调 act/basic/v2 拿 act_title，
-             再用 upNameFromTitles(act_title, lottery_name) 精确拆出 UP 名。
-             失败不影响主流程（upName 为空，内层就不显示那块）。 */
-          var sendResult=function(upName){
+          /* ===== v5.13.13 顺带取创作者（正确接口）=====
+             用户指出收藏集页面的「创作者」区块自带 UP 主页链接，直接从这里取。
+             真机抓完整响应体确认：module/list 的 data.creator.relate_users
+             才是页面渲染用的数据（带 uid，可直接跳主页）。
+             失败不影响主流程（upName/upMid 为空，内层就不显示那块）。 */
+          var sendResult=function(up){
             notify2('biliAggDlcResult', {
               ok: okAll,
               name: diag.actName, items: items,
-              upName: upName || '',
+              upName: (up && up.name) || '',
+              upMid: (up && up.mid) || '',
               err: r.code === 0 ? (items.length ? '' : '接口返回成功，但 item_list 为空') : (r.message || '接口返回失败'),
               diag: diag,
             });
           };
-          var basicUrl='https://api.bilibili.com/x/vas/dlc_act/act/basic/v2?act_id='+
-            encodeURIComponent(aid)+'&lottery_id='+encodeURIComponent(lid)+'&web_location=333.40208';
-          request(basicUrl).then(function(bj){
-            var bd=(bj&&bj.data)||{};
-            /* lottery_name 优先用 basic 里的（与 act_title 同源，拆分才准） */
-            var lotName='';
-            try{
-              var ll=bd.lottery_list||[];
-              for(var li2=0;li2<ll.length;li2++){
-                if(String(ll[li2].lottery_id)===String(lid)){ lotName=String(ll[li2].lottery_name||''); break; }
-              }
-            }catch(e1){}
-            if(!lotName) lotName=String(diag.actName||'');
-            var up=upNameFromTitles(bd.act_title, lotName);
-            if(up) lgDbg('dlc','已解析创作者昵称',{upName:up, actTitle:bd.act_title});
-            else   lgDbg('dlc','未解析到创作者（可能是官方活动）',{actTitle:bd.act_title, lottery:lotName});
-            sendResult(up);
+          var modUrl='https://api.bilibili.com/x/vas/dlc_act/module/list?act_id='+
+            encodeURIComponent(aid)+'&web_location=333.40208';
+          request(modUrl).then(function(mj){
+            var cr=pickCreatorFromModules((mj&&mj.data)||{});
+            if(cr) lgDbg('dlc','已取到创作者',{name:cr.name, mid:cr.mid});
+            else   lgDbg('dlc','该收藏集没有创作者信息',{actId:aid});
+            cacheCreator(aid, cr);   // v5.13.13：写盘，刷新后 chip 与创作者块都能直接命中
+            sendResult(cr);
           }).catch(function(be){
             lgErr('dlc','取创作者信息失败（不影响收藏集加载）',{err:String(be&&be.message||be)});
-            sendResult('');
+            sendResult(null);
           });
         })
         .catch((err) => {
@@ -8738,12 +8510,44 @@ body.locked{overflow:hidden!important}
       /* v5.12.5：把**原始跳转地址**存下来（hit.url）。
          这是收藏集最初被发现时的真实链接形态，可能是 blackboard/activity-XXX.html，
          也可能是 h5/mall/...。有它就优先用它，没有才按 actId/lotteryId 自己拼。 */
+      /* ===== v5.13.13 不降级合并 =====
+         原来是整条重写对象：只带 pair/actId/lotteryId/url/mid，
+         等于每次 saveDlcCache 都把 cacheDlcLinks 写过的 ownerName、
+         以及 cacheCreator 写过的 creatorMid 抹掉（chip 的「来自 xxx」和
+         创作者跳转就是这么丢的）。现在一律「已有值优先，新值只补缺」。 */
+      const isBB=(u)=>String(u||'').indexOf('/blackboard/activity-')>=0;
+      const prevUrl=String(prev.url||'');
+      const newUrl=String(hit.url||'');
+      let url=prevUrl||newUrl;
+      if(prevUrl && newUrl && !isBB(prevUrl) && isBB(newUrl)) url=newUrl;  // blackboard 优先升级
+      const keepMid=String(prev.mid||'');
+      const inMid=String(mid||'').trim();
       old[hit.actId] = {
         pair: hit.actId + ',' + hit.lotteryId, actId: hit.actId, lotteryId: hit.lotteryId,
-        url: hit.url || prev.url || '',
-        mid: String(mid || ''), at: Date.now(),
+        url: url,
+        mid: inMid || keepMid,          // 传进来为空时保留原归属，别抹空
+        ownerName: String(prev.ownerName||''),
+        creatorMid: String(prev.creatorMid||''),
+        at: Date.now(),
       };
       localStorage.setItem(key, JSON.stringify(old));
+    } catch (e) {}
+  }
+  /* ===== v5.13.13 把创作者（昵称 + uid）回写 dlc_links 缓存 =====
+     旧版只在回执里传一次，刷新后又要重新请求；写盘后「来自 xxx」标注和点创作者跳主页
+     都能直接命中。只补字段，绝不覆盖已有 pair/mid/url；未登记的收藏集不新建条目。 */
+  function cacheCreator(actId, cr) {
+    try {
+      if (!cr || (!cr.name && !cr.mid)) return;
+      const key = 'bili_opus_agg_dlc_links';
+      const raw = JSON.parse(localStorage.getItem(key) || '{}');
+      const prev = raw[actId] && typeof raw[actId] === 'object' ? raw[actId] : null;
+      if (!prev) return;
+      if (cr.name) prev.ownerName = String(cr.name);
+      if (cr.mid) prev.creatorMid = String(cr.mid);
+      prev.at = Date.now();
+      raw[actId] = prev;
+      localStorage.setItem(key, JSON.stringify(raw));
     } catch (e) {}
   }
   /* ===== v5.10.6 清理历史脏缓存（一次性） =====
@@ -8828,18 +8632,32 @@ body.locked{overflow:hidden!important}
     }
     return '';
   }
-  /* ===== v5.13.12 创作者昵称：**从 act/basic/v2 的 act_title 里拆** =====
-     实测结论（真机抓包 + 逐个接口核对）：
-       · lottery_home_detail       → 只有 name(作品名)/item_list/collect_list，**无创作者**
-       · x/space/acc/info          → 未登录返回 -401/-799，拿不到
-       · module/list               → collector.rank_list 是「中奖排行」，不是创作者
-       · act/basic/v2              → **act_title 形如「UP名·作品名」**（实测 111370 =
-         「沐霂是MUMU呀·沐色圣歌」），配合 lottery_name 可精确拆出 UP 名。
-     拆分规则（不能盲拆，官方活动没有 UP）：
-       · act_title 含「·」且末段 == lottery_name → UP 名 = 前面所有段
-       · act_title 不含「·」且 != lottery_name → UP 名 = act_title 本身
-       · act_title == lottery_name（如「2026明日方舟音律联觉」）→ 没有 UP，返回空
-     实测三种样本：沐霂是MUMU呀 ✅ / 炫神 → 空 ✅ / 明日方舟 → 空 ✅ */
+  /* ===== v5.13.13 创作者昵称：**正确数据源是 module/list 的 creator.relate_users** =====
+     用户指出：收藏集页面里的「创作者」区块本身就有 UP 主页链接，直接从那里取。
+     真机抓包 + 抓完整响应体，逐个接口核对（之前两次都找错了地方）：
+       · lottery_home_detail   → 只有 name(作品名)/item_list/collect_list，无创作者
+       · act/basic/v2          → act_title 只是「UP名·作品名」的字符串，官方活动还会误判
+       · **module/list**       → data.creator.relate_users = [{uid, nickname, avatar}, ...]
+         ← 这才是页面「创作者」区块渲染用的数据，带 uid（可直接跳主页）。
+     实测三个 act_id 全部命中：
+       111370 → 沐霂是MUMU呀(1878154667) + VirtuaReal(413748120)  ← 两个创作者
+       115197 → 炫神_(299013902)
+       113550 → 明日方舟(161775300)
+     取第一项作为主创作者；组件里也只显示这一个（用户要求「只要文字昵称」）。 */
+  function pickCreatorFromModules(modData){
+    try{
+      var cr=(modData && modData.creator) || null;
+      if(!cr) return null;
+      var arr=cr.relate_users;
+      if(!Array.isArray(arr) || !arr.length) return null;
+      var u=arr[0]||{};
+      var uid=String(u.uid||'').trim();
+      var nick=String(u.nickname||'').trim();
+      if(!nick && !uid) return null;
+      return { mid: /^\d+$/.test(uid)?uid:'', name: nick };
+    }catch(e){ return null; }
+  }
+  /* 兼容旧调用点保留（不再作为主路径） */
   function upNameFromTitles(actTitle, lotteryName){
     var t=String(actTitle||'').trim();
     var l=String(lotteryName||'').trim();
@@ -8849,11 +8667,10 @@ body.locked{overflow:hidden!important}
       var head=t.slice(0,i).trim(), tail=t.slice(i+1).trim();
       if(l && tail===l) return head;
       if(!l) return head;
-      /* 末段不是作品名 → 整串都是 UP 名（少见），保守返回空避免误判 */
       return '';
     }
-    if(l && t===l) return '';    // 标题就是作品名 → 官方活动，没有 UP
-    return t;                     // 标题本身即 UP 名（如「炫神」）
+    if(l && t===l) return '';
+    return t;
   }
   /* 兼容旧调用点：保留名字但改为从卡片文案取（仅作为接口失败时的兜底） */
   function creatorNameFromCardOf(node){
@@ -8880,7 +8697,9 @@ body.locked{overflow:hidden!important}
       const as=document.querySelectorAll('a[href]');
       for(let i=0;i<as.length;i++){
         const h=as[i].href||'';
-        if(h.indexOf('act_id=')<0||h.indexOf('lottery_id=')<0)continue;
+        /* v5.13.13：与下一行正则统一 —— blackboard 形态用 ?id=，此前整批被跳过，
+           「右键复制不到原始 blackboard 地址」有一部分就是这个原因 */
+        if(!hasActIdParam(h)||h.indexOf('lottery_id=')<0)continue;
         const m=h.match(/[?&](?:id|act_id)=(\d+)/),l=h.match(/[?&]lottery_id=(\d+)/);
         if(!m||!l)continue;
         /* v5.11.1：真实收藏集 act_id / lottery_id 都 > 0；lottery_id=0 是脏链接，
@@ -8897,7 +8716,7 @@ body.locked{overflow:hidden!important}
         /* v5.13.11：顺手抓创作者昵称（接口不返回，只能从卡片 DOM 取） */
         const ownerNm=creatorNameFromCardOf(as[i]);
         if(!found.some(function(x){return x.pair===pair&&x.mid===mid;}))
-          found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid,ownerName:ownerNm});
+          found.push({pair:pair,actId:m[1],lotteryId:l[1],mid:mid,url:h,ownerName:ownerNm});
       }
       if(!found.length)return;   // 不覆盖已有缓存（动态滚走时found为空）
       let old={};try{old=JSON.parse(localStorage.getItem(key)||'{}');}catch(e){}
@@ -8906,8 +8725,26 @@ body.locked{overflow:hidden!important}
         const prev=old[f.actId];
         const prevPair=prev&&typeof prev==='object'?prev.pair:prev;
         const prevMid=prev&&typeof prev==='object'?(prev.mid||''):'';
-        if(prevPair!==f.pair||prevMid!==f.mid){
-          old[f.actId]={pair:f.pair,actId:f.actId,lotteryId:f.lotteryId,mid:f.mid||'',at:Date.now()};
+        const prevUrl=prev&&typeof prev==='object'?(prev.url||''):'';
+        const prevOwn=prev&&typeof prev==='object'?(prev.ownerName||''):'';
+        const prevCM=prev&&typeof prev==='object'?(prev.creatorMid||''):'';
+        /* ===== v5.13.13 修「缓存字段被 DOM 扫描降级/抹掉」 =====
+           旧写法只在 pair/mid 变化时整条重写对象，重写时丢掉 url 与 ownerName；
+           而 mid 会因为动态卡片滚出视口、节点被 B站复用而反查失败（返回空串），
+           于是归属被抹空 → 表现为「收藏集突然找不到了 / 串到别人名下」。
+           规则：已有值优先，扫描结果只用来**补齐缺失**，绝不降级覆盖。
+           （差分实测：先前改成 f.url||prevUrl 反而让 h5 地址覆盖了 blackboard 原始地址，
+             已纠正为 prevUrl||f.url，并把 mid 一并纳入不降级。） */
+        /* 地址优先级：blackboard 原始分发地址 > h5 拼接/常规地址 > 空。
+           先抓到 h5、之后才在页面上看见 blackboard 时，要升级过去。 */
+        const isBB=(u)=>String(u||'').indexOf('/blackboard/activity-')>=0;
+        let newUrl=prevUrl||f.url;
+        if(prevUrl && f.url && !isBB(prevUrl) && isBB(f.url)) newUrl=f.url;
+        const newOwn=prevOwn||f.ownerName;
+        const newMid=String(f.mid||prevMid||'');
+        if(prevPair!==f.pair||prevMid!==newMid||prevUrl!==newUrl||prevOwn!==newOwn){
+          old[f.actId]={pair:f.pair,actId:f.actId,lotteryId:f.lotteryId,mid:newMid,
+                        url:newUrl,ownerName:newOwn,creatorMid:prevCM,at:Date.now()};
           changed=true;
         }
       });
@@ -9062,5 +8899,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.12] 已加载。');
+  console.log('[B站图文聚合器 v5.13.13] 已加载。');
 })();
