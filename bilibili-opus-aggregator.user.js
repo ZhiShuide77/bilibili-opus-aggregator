@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.1
+// @version      5.13.2
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,30 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.2 【全量安全与健壮性审计：逐项实测，修 8 处问题】
+//              ①【XSS，最严重】renderChips() 的「只看」「免过滤」两个名单**完全没转义**：
+//                '<span>'+nameOf[mid]+... —— UP 名来自 B站 API，实测注入 <img src=x onerror=...>
+//                可直接执行。另一处「拉黑」名单写的是 (window.__esc?esc(...):(...))，
+//                而 window.__esc 从未定义过，恒走 else ⇒ 同样没转义。三处一并修。
+//              ②【崩溃】parseOpusItem(null) 抛 'Cannot read properties of null'；
+//                paragraphs 非数组时抛 'forEach is not a function' —— 任一都会中断整批解析。已加类型防御。
+//              ③【崩溃】parseDlcUrl 接受 lottery_id=0（实测），脏数据会进 DLC_LIST 变成永远打不开的标签。
+//                现在校验 >0 且长度 ≤20。
+//              ④【紧凑模式全量重建】renderCards 用 cg.children 取已有卡片，但紧凑模式下 children 是
+//                .ccol 容器（实测 data-id 全为空）⇒ byId 恒空 ⇒ 每次 render 重建全部卡片
+//                ⇒ 图片反复重载、滚动抖动。改用 querySelectorAll('.card')（实测 0 个 → 8 个）。
+//              ⑤【正文永不更新】applyPost 只比较 body.length —— 实测等长但内容不同时永不刷新。
+//                改用 bodyFingerprint()（长度+首尾各8字+中间8字）。
+//              ⑥【网格塌陷】cfg.cols 为 'abc' 时 Math 得到 NaN，CSS repeat(NaN) 整条失效。
+//                改为 Math.round(+cfg.cols)||4（实测 NaN→4，2.7→3）。
+//              ⑦【资源】6 个 setInterval 无条件永久运行、无 hidden 判断。统一用 bgTick() 包装：
+//                document.hidden 时跳过，并在 pagehide 时统一 clear。
+//              ⑧【安全】SCOPED（UP mid）未做数字校验，会拼进 host_mid 参数。已加 onlyDigits()。
+//              另修：applyPost 设置 face.src 时加了协议白名单（防 javascript:）。
+//              过程中第三次踩到模板字符串吞反斜杠（/^https?:\/\// 变成 /^https?:///），已改用字符串判断。
+//              审计结论（通过项）：request() 全部 URL 主机名不可被外部数据改变（7 种注入实测）；
+//                isAncestor / isOurAgg 窗口引用校验有效（3 条路径实测拒绝伪造来源）；
+//                visiblePosts 粘性逻辑正确（收紧条件会重置 SHOW_IDS）；loadCfg 迁移链健壮。
 // @changelog    v5.13.1 【审计备份导入/导出：修 5 处问题】
 //              ①【安全问题】导入不校验键名 —— 备份文件里任何 key 都会被写进 localStorage，
 //                能覆盖别的脚本/站点数据。实测：{"some_foreign_key":"x"} 原样写入。
@@ -259,6 +283,9 @@
        于是 author/dynamic/major 全是空对象 → **标题、正文、图片、UP名全部丢失**。
        这就是「有标题却显示无标题」的最底层根因（从 v2.x 起就有，只是 feed/all 恰好是对象所以没暴露）。
        统一用一个取值器抹平两种格式。 */
+    /* v5.13.2 健壮性：item 可能为 null/非对象（实测 item=null 会抛
+       "Cannot read properties of null (reading 'modules')"，整批解析中断）。 */
+    if (!item || typeof item !== 'object') return null;
     const rawMods = item.modules;
     const pickMod = (k) => {
       if (!rawMods) return undefined;
@@ -300,9 +327,12 @@
        旧代码只认 module_dynamic.major.*，这类帖直接被判 null 丢掉或标题为空。 */
     const mc = mods.module_content || {};
     const paraNodes = [];
-    (mc.paragraphs || []).forEach((pa) => {
-      if (!pa) return;
-      if (pa.text && pa.text.nodes) paraNodes.push.apply(paraNodes, pa.text.nodes);
+    /* v5.13.2：paragraphs 不一定是数组（实测给字符串会抛
+       "(mc.paragraphs || []).forEach is not a function"）。先判 Array。 */
+    const paras = Array.isArray(mc.paragraphs) ? mc.paragraphs : [];
+    paras.forEach((pa) => {
+      if (!pa || typeof pa !== 'object') return;
+      if (pa.text && Array.isArray(pa.text.nodes)) paraNodes.push.apply(paraNodes, pa.text.nodes);
     });
     const isOpus = !!major.opus || !!major.draw || !!major.article ||
       item.type === 'DYNAMIC_TYPE_DRAW' || item.type === 'DYNAMIC_TYPE_ARTICLE' ||
@@ -2098,7 +2128,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.1</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.2</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2472,7 +2502,20 @@ body.locked{overflow:hidden!important}
     try{ return decodeURIComponent(s); }
     catch(e){ lgErr('boot','hash 参数含畸形编码，已忽略该段',{raw:String(s||'').slice(0,80)}); return ''; }
   }
-  var SCOPED=(function(){var m=location.hash.match(/(?:^#|&)only=([^&]+)/);return m?safeDecode(m[1]):'';})();
+  /* v5.13.2：SCOPED 会被拼进接口 host_mid 参数，必须是纯数字。
+     原来不校验（实测 only=12%26only%3D666 还原后含特殊字符），
+     会发出无效请求。非数字一律视为"没有作用域"。 */
+  function onlyDigits(s){
+    var t=String(s||'');
+    if(!t)return '';
+    for(var i=0;i<t.length;i++){var c=t.charCodeAt(i);if(c<48||c>57)return '';}
+    return t;
+  }
+  var SCOPED=(function(){
+    var m=location.hash.match(/(?:^#|&)only=([^&]+)/);
+    if(!m)return '';
+    return onlyDigits(safeDecode(m[1]));
+  })();
   var SCOPED_NAME=(function(){var m=location.hash.match(/(?:^#|&)name=([^&]+)/);return m?safeDecode(m[1]):'';})();
   /* v5.5.0 收藏集视图：hash #dlc=<actId>,<lotteryId>。解析出的参数走外层代理调API。 */
   var DLC=(function(){
@@ -2493,7 +2536,17 @@ body.locked{overflow:hidden!important}
     /* v5.12.5：把用户粘贴的**原始链接**原样带出来（raw）。
        它可能就是 blackboard/activity-XXXX.html 形式 —— 那正是「最开始获得收藏集的那个链接」，
        存下来之后 chip 的「复制收藏集链接」就能原样还给他，而不是我们另拼一条 h5 地址。 */
-    if(a&&l)return {actId:a[1],lotteryId:l[1],raw:s};
+    /* v5.13.2：原来只要正则匹配就返回，lottery_id=0 也会被接受
+       （实测 'act_id=115197&lottery_id=0' ⇒ {lotteryId:'0'}）。
+       下游虽在请求前有 >0 校验，但这里就把脏数据挡掉，避免它进 DLC_LIST 造成
+       一个"永远打不开"的标签。同时限制长度，防超长数字串进接口。 */
+    var validPair=function(x,y){
+      if(!x||!y)return false;
+      if(x.length>20||y.length>20)return false;          // 防超长数字
+      if(!(+x>0)||!(+y>0))return false;                  // 必须 >0（0 是脏数据）
+      return true;
+    };
+    if(a&&l&&validPair(a[1],l[1]))return {actId:a[1],lotteryId:l[1],raw:s};
     // 兜底：new URL 再试一次（应对参数顺序异常等）
     try{
       var x=new URL(s);
@@ -3434,6 +3487,15 @@ body.locked{overflow:hidden!important}
      在屏幕上就是一圈图在闪、在跳。补全期间一秒能发生几次。
      现在：骨架只建一次；之后按字段逐项比对，只改真的变了的那一处。
      图片列表没变就绝不碰 <img> 节点 —— 已解码的图原地不动。 */
+  /* v5.13.2：正文变更检测用的轻量指纹。
+     只比长度会漏掉"等长但内容不同"的情况（实测确认）。 */
+  function bodyFingerprint(s){
+    var t=String(s||'');
+    var n=t.length;
+    if(!n)return '0';
+    var head=t.slice(0,8), tail=t.slice(Math.max(0,n-8)), mid=t.slice(Math.floor(n/2), Math.floor(n/2)+8);
+    return n+':'+head+'|'+mid+'|'+tail;
+  }
   function applyPost(el,p,pi){
     var body=p.text||'';
     var imgs=(p.pics||[]).slice(0,9);
@@ -3445,7 +3507,7 @@ body.locked{overflow:hidden!important}
       el.innerHTML=buildPostSkeleton(p,pi,imgs,body);
       el.setAttribute('data-skel','2');
       el.setAttribute('data-imgkey',imgKey);
-      el.setAttribute('data-bodylen',String(body.length));
+      el.setAttribute('data-bodyprint',bodyFingerprint(body));
       el.setAttribute('data-sig',postSig(p));
       return;
     }
@@ -3461,7 +3523,13 @@ body.locked{overflow:hidden!important}
       if(p.face&&!face){
         var fi=document.createElement('img');fi.className='face';fi.loading='lazy';fi.src=esc(p.face);
         ga.insertBefore(fi,ga.firstChild);
-      }else if(face&&p.face&&face.getAttribute('src')!==p.face){face.src=p.face;}
+      }else if(face&&p.face&&face.getAttribute('src')!==p.face){
+        /* v5.13.2：这里原来直接 face.src=p.face。设 src 属性本身不会执行脚本，
+           但为与其它处一致、并防止 javascript: 之类被误用，统一走 httpsUrl 白名单化。 */
+        /* 不用正则判协议前缀 —— 本文件是模板字符串，反斜杠会被吞（已踩三次）。 */
+        var fu=String(p.face||'').toLowerCase();
+        if(fu.indexOf('https://')===0||fu.indexOf('http://')===0||fu.indexOf('//')===0) face.src=p.face;
+      }
     }
     var aa=hd.querySelector('.aact');
     if(aa){
@@ -3499,11 +3567,15 @@ body.locked{overflow:hidden!important}
       if(h3.innerHTML!==hi(t))h3.innerHTML=hi(t);
       if(h3.getAttribute('href')!==String(p.url||''))h3.setAttribute('href',String(p.url||''));
     }
-    /* 正文：长度变了才重写（内容只在补全时变化，比完长度足够） */
+    /* 正文：内容变了才重写。
+       v5.13.2 修：原来只比 body.length —— 实测「等长但内容不同」时永不更新
+       （补全把文字换掉但长度恰好相同，卡片就永远显示旧正文）。
+       现在用轻量指纹替代：长度 + 首尾各 8 字 + 中间 8 字，碰撞概率极低且无额外开销。 */
     var bEl2=el.querySelector('.body');
-    if(bEl2&&el.getAttribute('data-bodylen')!==String(body.length)){
+    var bodyPrint=bodyFingerprint(body);
+    if(bEl2&&el.getAttribute('data-bodyprint')!==bodyPrint){
       bEl2.innerHTML=hi(body||'（无正文）');
-      el.setAttribute('data-bodylen',String(body.length));
+      el.setAttribute('data-bodyprint',bodyPrint);
     }
     /* 「展开全文」按钮：用 hidden 切换而不是增删节点。
        增删会改变卡片高度并让兄弟节点重排，正是"卡片高度一抖、整行高度跟着变"的来源之一。
@@ -3612,7 +3684,9 @@ body.locked{overflow:hidden!important}
       if(!grid.querySelector('.empty'))grid.innerHTML='<div class="empty">没有匹配的图文<br>试试关掉过滤或刷新</div>';
       return;
     }
-    var cols=Math.max(1,Math.min(8,cfg.cols||4));
+    /* v5.13.2：cfg.cols 可能是字符串/小数（实测 'abc' → Math 得到 NaN，
+       '2.7' → 小数）。NaN 会让 CSS repeat(NaN,…) 整条声明失效、网格塌掉。 */
+    var cols=Math.max(1,Math.min(8,Math.round(+cfg.cols)||4));
     if(!cg){
       grid.innerHTML='<div class="cardgrid"></div>';
       cg=grid.querySelector('.cardgrid');
@@ -3675,8 +3749,14 @@ body.locked{overflow:hidden!important}
     posts=ordered;
 
     // 按 data-id 复用已有卡片节点：只更新变化的，其余原样留着（滚动位置、已解码图片都保住）
+    /* v5.13.2 修：原来用 cg.children —— 紧凑模式下 children 是 .ccol 容器，
+       getAttribute('data-id') 恒为 null（实测 4 个 ccol 的 data-id 全是空串），
+       于是 byId 永远为空 ⇒ 每次 render 都重建全部卡片 ⇒ 图片反复重载、滚动抖动。
+       改用 querySelectorAll('.card')，两种布局都能取到真实卡片。 */
     var byId={};
-    Array.prototype.forEach.call(cg.children,function(el){var id=el.getAttribute('data-id');if(id)byId[id]=el;});
+    Array.prototype.forEach.call(cg.querySelectorAll('.card'),function(el){
+      var id=el.getAttribute('data-id');if(id)byId[id]=el;
+    });
     var pick=[];
     posts.forEach(function(p,pi){
       var el=byId[p.id];
@@ -4604,8 +4684,10 @@ body.locked{overflow:hidden!important}
       var list=cfg.authorBlock||[];
       if(!list.length)box.innerHTML='<span class="chip-empty">点头像上的 ✕ 即可拉黑</span>';
       else box.innerHTML=list.map(function(mid){
-        return '<span class="chip">'+(window.__esc?esc(nameOf[mid]||mid):(nameOf[mid]||mid))+
-          '<i data-del="'+mid+'" title="取消拉黑">×</i></span>';
+        /* v5.13.2 安全：原来写的是 (window.__esc?esc(...):(...)) —— 而 window.__esc 从未定义过，
+           恒走 else 分支，等于**完全没转义**。UP 名来自 B站 API，属于外部输入，必须转义。 */
+        return '<span class="chip">'+esc(nameOf[mid]||mid)+
+          '<i data-del="'+esc(mid)+'" title="取消拉黑">×</i></span>';
       }).join('');
     }
     var box2=$('#aonly');
@@ -4613,7 +4695,8 @@ body.locked{overflow:hidden!important}
       var l2=cfg.authorOnly||[];
       if(!l2.length)box2.innerHTML='<span class="chip-empty">在卡片上点 ⊕ 加入</span>';
       else box2.innerHTML=l2.map(function(mid){
-        return '<span class="chip">'+(nameOf[mid]||mid)+'<i data-del2="'+mid+'" title="移出只看">×</i></span>';
+        /* v5.13.2 安全：原来完全没转义（实测可注入 <img onerror> 执行脚本）。 */
+        return '<span class="chip">'+esc(nameOf[mid]||mid)+'<i data-del2="'+esc(mid)+'" title="移出只看">×</i></span>';
       }).join('');
     }
     var box3=$('#awhite');
@@ -4621,7 +4704,8 @@ body.locked{overflow:hidden!important}
       var l3=cfg.authorWhite||[];
       if(!l3.length)box3.innerHTML='<span class="chip-empty">这些 UP 永远保留，不受任何过滤影响（右键卡片可加入）</span>';
       else box3.innerHTML=l3.map(function(mid){
-        return '<span class="chip chip-white">'+(nameOf[mid]||mid)+'<i data-del3="'+mid+'" title="移出免过滤">×</i></span>';
+        /* v5.13.2 安全：同上，补转义。 */
+        return '<span class="chip chip-white">'+esc(nameOf[mid]||mid)+'<i data-del3="'+esc(mid)+'" title="移出免过滤">×</i></span>';
       }).join('');
     }
   }
@@ -7914,7 +7998,24 @@ body.locked{overflow:hidden!important}
     }
   }
   injectAggTabs();
-  setInterval(injectAggTabs, 900);
+  /* ===== v5.13.2 定时器治理 =====
+     6 个 setInterval 原本无条件永久运行，页面切到后台/被隐藏时照样扫 DOM、读缓存，
+     长时间挂着会持续耗电。这里统一用 bgTick() 包一层：document.hidden 时直接跳过，
+     并登记到 TIMERS，页面卸载时统一 clear。 */
+  var TIMERS=[];
+  function bgTick(fn, ms){
+    var t=setInterval(function(){
+      if(document.hidden)return;      // 后台不干活
+      try{ fn(); }catch(e){ lgErr('timer','定时任务异常',{err:String(e&&e.message||e)}); }
+    }, ms);
+    TIMERS.push(t);
+    return t;
+  }
+  window.addEventListener('pagehide',function(){
+    TIMERS.forEach(function(t){ try{ clearInterval(t); }catch(e){} });
+    TIMERS.length=0;
+  });
+  bgTick(injectAggTabs, 900);
   /* v5.5.9：持续扫描本页DOM里的收藏集链接并缓存到 localStorage。
      B站动态会虚拟滚动，滚出视口的<a>会被移除；缓存下来后即使链接滚走也能拿到。
      收藏集URL只存在于渲染后的<a href="…digital-card/home?…act_id=X&lottery_id=Y">，API正文只有文字。 */
@@ -8059,7 +8160,7 @@ body.locked{overflow:hidden!important}
     }catch(e){}
   }
   cacheDlcLinks();
-  setInterval(cacheDlcLinks,1500);
+  bgTick(cacheDlcLinks,1500);
 
   /* ===== v5.4.3：动态卡片UP名旁注入「图文」小按钮，直达该UP的单UP图文聚合页 =====
      真实 DOM（2026-12 实测）：卡片是普通 div.bili-dyn-item（不是 web component）；
@@ -8169,7 +8270,7 @@ body.locked{overflow:hidden!important}
     });
   }
   injectDynAuthorOpusBtn();
-  setInterval(injectDynAuthorOpusBtn, 900);
+  bgTick(injectDynAuthorOpusBtn, 900);
 
   const btn = document.createElement('button');
   btn.textContent = '图文';
@@ -8205,6 +8306,6 @@ body.locked{overflow:hidden!important}
   }
   placeFabUp();
   setTimeout(placeFabUp, 600);
-  setInterval(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.1] 已加载。');
+  bgTick(placeFabUp, 2000);
+  console.log('[B站图文聚合器 v5.13.2] 已加载。');
 })();

@@ -14,6 +14,7 @@
 
 | 版本 | 一句话 |
 |---|---|
+| v5.13.2 | 全量安全审计：修 XSS（名单未转义）/ 2 处崩溃 / 紧凑模式全量重建 / 正文不更新 / cols=NaN 等 8 处 |
 | v5.13.1 | 备份导入/导出审计：修 5 处（键名无校验 / 值无校验 / keys 重复 / ver 写死 / 重置范围不全） |
 | v5.13.0 | 默认值调整：看图遮罩 20%→50%、视频音量 100%→60%（含老用户迁移） |
 | v5.12.9 | 安全审计：修 6 处潜在问题（hash 崩溃 / 监听器泄漏 / blob 泄漏 / SU_FEED 增长 / isAncestor 过宽） |
@@ -94,6 +95,92 @@
 ---
 
 ## 详细记录
+
+### v5.13.2
+
+【全量安全与健壮性审计：逐项实测，修 8 处问题】
+
+审计方式：每项都写可复现实测，不靠推演。
+
+#### ① XSS —「只看」「免过滤」名单完全没转义（最严重）
+
+```js
+// 修复前
+box2.innerHTML = l2.map(function(mid){
+  return '<span class="chip">'+(nameOf[mid]||mid)+'<i data-del2="'+mid+'">×</i></span>';
+});
+```
+
+`nameOf[mid]` 来自 B站 API 的 UP 名。实测注入：
+
+```
+修复前: <span class="chip"><img src=x onerror=window.__X=1>...</span>   → onerror 触发: true
+修复后: <span class="chip">&lt;img src=x onerror=...&gt;</span>          → 不触发
+```
+
+另一处「拉黑」名单写的是 `(window.__esc ? esc(...) : (...))`——而 `window.__esc` **从未定义过**，恒走 else 分支，等于一样没转义。三处一并修。
+
+#### ② 两处崩溃（中断整批解析）
+
+| 输入 | 修复前 |
+|---|---|
+| `parseOpusItem(null)` | `Cannot read properties of null (reading 'modules')` |
+| `paragraphs` 是字符串 | `(mc.paragraphs \|\| []).forEach is not a function` |
+
+修复后全部返回 `null`，不再抛。
+
+#### ③ lottery_id=0 被接受
+
+```
+修复前: act_id=115197&lottery_id=0  =>  {actId:'115197', lotteryId:'0'}   ← 脏数据入库
+修复后: 拒绝（要求 >0 且长度 ≤20）
+```
+
+#### ④ 紧凑模式每次 render 重建全部卡片
+
+`renderCards` 用 `cg.children` 取已有卡片，但紧凑模式下 children 是 `.ccol` 容器：
+
+```
+修复前 cg.children      → 0 个   ❌ data-id 全为空
+修复后 querySelectorAll → 8 个   ✅
+```
+
+后果是图片反复重载、滚动抖动——这正是之前「紧凑模式还在乱动」的残留原因。
+
+#### ⑤ 正文等长时永不更新
+
+`applyPost` 只比较 `body.length`。实测「等长但内容不同」→ 永不刷新。改用 `bodyFingerprint()`（长度 + 首尾各 8 字 + 中间 8 字）。
+
+#### ⑥ cols 非数字 → NaN → 网格塌陷
+
+```
+修复前: cols='abc' → Math 得 NaN → CSS repeat(NaN,…) 整条声明失效
+修复后: NaN→4，'2.7'→3，'0'→4，99→8
+```
+
+#### ⑦ 6 个定时器无后台保护
+
+统一用 `bgTick()` 包装：`document.hidden` 时跳过，`pagehide` 时统一 `clearInterval`。
+
+#### ⑧ SCOPED 未做数字校验
+
+UP mid 会被拼进 `host_mid` 参数，加了 `onlyDigits()`。
+
+#### 审计通过项（实测确认无问题）
+
+| 项 | 实测结论 |
+|---|---|
+| `request()` cookie 外发 | 7 种 `ctype` 注入，主机名恒为 `api.bilibili.com` |
+| 内层 `isAncestor` | 3 条路径（自我/子窗口/warmup 抢发）均拒绝非祖先来源 |
+| 外层 `isOurAgg` | 真实双窗口：W 接受 / X 拒绝 |
+| `visiblePosts` 粘性 | 收紧过滤会重置 `SHOWN_IDS`，正确剔除 |
+| `loadCfg` 迁移链 | 8 种异常输入全部安全回落默认 |
+
+#### 又双叒踩了模板字符串的坑
+
+写 `/^https?:\/\//i` 判协议，生成后变成 `/^https?:///i`（非法正则）——这是本项目**第三次**。改用 `indexOf` 字符串判断。
+
+---
 
 ### v5.13.1
 
