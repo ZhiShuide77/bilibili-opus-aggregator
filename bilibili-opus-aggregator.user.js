@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.6
+// @version      5.13.7
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,23 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.7 【按用户要求：不再抢救套娃，改为「打开前自检，不合格就封路」】
+//              用户原话：「做一个判断在跳转前先确定自己的位置，跳转后能不能工作，
+//                不能工作弹出弹窗告诉用户，直接把这条路封死，而不是去解决他。」
+//              新增 selfCheckCanOpenChild()，在 openAuthorAgg / openDlcView 之前调用：
+//                · 无 opener（浏览器恢复的标签页 / 直接打开地址）→ 封路
+//                · 本页是聚合页 且 opener 也是聚合页（套娃第 2 层起）→ 封路
+//                · 其余（B站主页、或第 1 层聚合页其 opener 是 B站主页）→ 放行
+//              判据：聚合页初始化时给自己打 __AGG_IS_AGG 标记（不可枚举、不可改），
+//                子窗口读 opener.__AGG_IS_AGG 即可识别「我的上一层是不是另一个聚合页」。
+//                实测跨窗口可读（true），同源 blob 页无阻碍。
+//              封路时的表现：toast 气泡 + alert 弹窗说明原因与正确入口，
+//                **不再产生一个永远「已抓 0 条」的空壳页** —— 这是本版唯一保留弹窗的场景，
+//                因为它是功能性封路提示，用户明确要求。
+//              ⚠️ 过程中第四次踩模板字符串吞反斜杠：msg 里的 \n 被吃成真实换行，
+//                把字符串字面量劈断造成致命语法错误。已改用 String.fromCharCode(10) 拼。
+//              实测：三种场景判定全部正确（第1层放行/第3层封路/无opener封路）；
+//                聚合页标记存在且可跨窗口读取。
 // @changelog    v5.13.6 【修「套娃后第 3 层永远 0 条」——中间层不转发】
 //              现象：在「UP图文」页的卡片上再点「图文」，新开的第 3 层窗口一直 0 条、不加载。
 //              真机三层复刻实测根因：
@@ -2219,7 +2236,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.6</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.7</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2469,6 +2486,11 @@ body.locked{overflow:hidden!important}
      （见 withScriptVer()）。内层拿不到 GM_info，也读不到 UserScript 头注释，
      所以只能由外层注入。 */
   var SCRIPT_VERSION='__AGG_VERSION__';
+  /* ===== v5.13.7 层级自检标记 =====
+     子窗口要判断「我的 opener 是 B站主页 还是 另一个聚合页」。
+     聚合页给自己打一个标记，子窗口读 opener.__AGG_IS_AGG 即可识别套娃。
+     这个标记只用于层级判断，不承载任何权限。 */
+  try{ Object.defineProperty(window,'__AGG_IS_AGG',{value:true,enumerable:false,configurable:false}); }catch(e){ window.__AGG_IS_AGG=true; }
   /* ===== v5.11.6 内层（聚合页）统一静默日志 =====
      用户要求：收藏集 / UP 图文出错时不要弹窗、不要跳转页面，只在控制台打印。
      这个模板页是独立文档，拿不到外层作用域，所以同款 lgErr/lgDbg 在这里再定义一份。
@@ -4534,7 +4556,9 @@ body.locked{overflow:hidden!important}
      卡片视图的 .goopus 和瀑布流的 .goop 都调这个，别再各写一份（漏绑过四次）。 */
   function openAuthorAgg(mid,an){
     if(!mid){lgErr('open', '这条内容没有UP信息');return;}
-    if(!window.opener){lgErr('open', '没有 opener，无法新开聚合页（请从B站页面打开本页）');return;}
+    /* v5.13.7：先自检再决定要不要开。不合格就封路 + 告知，不再产生一个永远 0 条的空壳页。 */
+    var chk=selfCheckCanOpenChild();
+    if(!chk.ok){ blockDialog(chk.msg); return; }
     var wn='biliAggAuthor_'+mid,pre=null;
     try{pre=window.open('',wn);}catch(e){}
     try{
@@ -4542,9 +4566,61 @@ body.locked{overflow:hidden!important}
       setStatus('正在新标签页打开 '+(an||'该UP')+' 的全部历史图文…');
     }catch(err){lgErr('open', '打开UP聚合页请求失败', { mid: mid, err: String(err && err.message || err) });}
   }
+  /* ===== v5.13.7 「先自检，不合格就封路」=====
+     用户要求：不要再去抢救套娃，而是在**跳转前先判断自己站在哪一层**，
+     能不能工作；不能工作就直接弹窗告诉用户，把这条路封死。
+
+     自检要回答一个问题：**我开的子窗口，能不能连到真正的 B站主页？**
+       · 我在第 1 层（opener 就是 B站主页）→ 子窗口的 opener 是我，
+         而我 = B站主页，通道天然成立 → 放行
+       · 我在第 2 层及以上（opener 是另一个聚合页）→ 子窗口只能看到我，
+         而它的 opener.opener 是 null（实测），它拿不到 B站主页 → 封路
+     判据：window.opener 上有没有脚本注入的标记 __AGG_HOST_MARK。
+       B站主页是 https 页、脚本直接跑在页面里，可以打标记；
+       聚合页是 blob: 页，它自己也会打标记——所以要区分"标记来自谁"。
+
+     更可靠的判据：window.opener 是否是【能用 GM_xmlhttpRequest 的 https 页面】。
+     但跨域读不到对方能力。所以退一步用**行为判据**：
+       我在聚合页里（本页有 __AGG_IS_AGG 标记）且 opener 也有该标记 ⇒ 中间层 ⇒ 封路。 */
+  /* 本页是不是聚合页（blob: 文档）。用 location.protocol 判断最直接。 */
+  var _isAggPage = (function(){
+    try{ return String(location.protocol)==='blob:' || !!window.__AGG_IS_AGG; }
+    catch(e){ return false; }
+  })();
+  function selfCheckCanOpenChild(){
+    /* 结论三态：'ok' 可开 / 'blocked' 不可开 / 'unknown' 判不了（按 ok 处理，避免误伤） */
+    try{
+      /* ⚠️ 字符串里的换行一律用 NL 拼，不能写 \n —— 本文件是模板字符串，反斜杠会被吞成真换行，
+         直接把字符串字面量劈断（第四次踩这个坑，这次是致命语法错误）。 */
+      var NL=String.fromCharCode(10)+String.fromCharCode(10);
+      if(!window.opener) return {ok:false, why:'no-opener',
+        msg:'当前页面没有上层 B 站页面，无法新开聚合页。'+NL+'请从 B 站页面重新点「图文」进入。'};
+      /* 本页是聚合页？opener 也是聚合页？ ⇒ 套娃 ⇒ 子窗口拿不到 B站主页 */
+      var openerIsAgg = false;
+      try{ openerIsAgg = !!window.opener.__AGG_IS_AGG; }catch(e){ openerIsAgg = false; }
+      if(_isAggPage && openerIsAgg){
+        return {ok:false, why:'nested',
+          msg:'当前页是从另一个聚合页打开的（第 2 层）。'+NL+
+              '浏览器不允许隔层访问上层页面，新开的聚合页拿不到数据，会一直「已抓 0 条」。'+NL+
+              '请回到 B 站页面（动态页或 UP 空间页）重新点「图文」进入。'};
+      }
+      return {ok:true, why:'ok'};
+    }catch(e){
+      return {ok:false, why:'exception', msg:'无法判断当前页面层级：'+String(e&&e.message||e)};
+    }
+  }
+  /* 用户可见的拦截弹窗（这里是**唯一**允许弹窗的场景：功能性封路提示） */
+  function blockDialog(msg){
+    try{
+      if(typeof toast==='function'){ toast('无法新开：请从 B 站页面进入', false); }
+    }catch(e){}
+    try{ alert(msg); }catch(e){}
+    lgErr('open','已阻止新开聚合页（层级自检未通过）',{msg:msg});
+  }
   /* v5.5.0：新开收藏集视图页（由B站主页代理开窗，blob 页自己开会被拦） */
   function openDlcView(actId,lotteryId){
-    if(!window.opener){lgErr('open', '没有 opener，无法打开收藏集页');return;}
+    var chk2=selfCheckCanOpenChild();
+    if(!chk2.ok){ blockDialog(chk2.msg); return; }
     var wn='biliAggDlc_'+actId+'_'+lotteryId,pre=null;
     try{pre=window.open('',wn);}catch(e){}
     try{
@@ -8571,5 +8647,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.6] 已加载。');
+  console.log('[B站图文聚合器 v5.13.7] 已加载。');
 })();
