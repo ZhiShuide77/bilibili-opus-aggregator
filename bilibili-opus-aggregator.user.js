@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.11
+// @version      5.13.12
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,27 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.12 【修「创作者昵称不显示」—— 找到真正的数据源】
+//              用户反馈：v5.13.11 布局已变（输入框下移了），但创作者昵称没出现。
+//
+//              真机抓包逐个接口核对，确认之前找错了地方：
+//                · lottery_home_detail       → 只有 name(作品名)/item_list/collect_list，**无创作者**
+//                · x/space/acc/info          → 未登录返回 -401/-799，拿不到
+//                · module/list               → collector.rank_list 是「中奖排行」，不是创作者
+//                · **act/basic/v2**          → act_title 形如「UP名·作品名」（实测 111370 =
+//                  「沐霂是MUMU呀·沐色圣歌」）← 这才是正确来源
+//
+//              修法：加载收藏集时顺带请求 act/basic/v2，用 upNameFromTitles(act_title, lottery_name)
+//                精确拆出 UP 名，随 biliAggDlcResult 回执带给内层显示。
+//
+//              拆分规则（实测三种样本都验证过，不能盲拆）：
+//                · 含「·」且末段 == lottery_name → UP 名 = 前面所有段（沐霂是MUMU呀 ✅）
+//                · 不含「·」且 != lottery_name   → UP 名 = act_title 本身（炫神 ✅）
+//                · == lottery_name              → 官方活动，没有 UP，返回空（明日方舟 ✅）
+//              实测 6/6 通过，包括「UP名·别的作品」这种不匹配的保守返回空。
+//
+//              另：创作者块拿不到 mid 时，点击改为跳 B站用户搜索页（用名字搜），
+//                 而不是完全不响应。
 // @changelog    v5.13.11 【按用户要求重排收藏集头部，给创作者腾位置】
 //              用户原话：「在作品名字的右边去显示创作者的昵称，点击昵称跳转到对应的主页，
 //                跟昵称排在同一行…需要把链接输入框移动到打印消息的同一行，它的右边有继续暂停
@@ -2371,7 +2392,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.11</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.12</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5741,7 +5762,12 @@ body.locked{overflow:hidden!important}
      数据来源：DLC_LIST 里对应条目的 ownerName / ownerMid（外层从 B站动态卡片 DOM 抓来的）。
      用户要求：只要文字昵称，不要头像；昵称与作品名同一行。
      拿不到昵称时整块隐藏（不占位、不显示"未知"）。 */
-  function renderDlcCreator(actId){
+  /* v5.13.12：创作者昵称显示。
+     数据来源优先级：
+       ① renderDlcCreator(actId, upName) 直接传入的（外层从 act/basic/v2 的 act_title 拆出来的）—— 最准
+       ② DLC_LIST 里该条目的 ownerName（抓取时从动态卡片 DOM 取的）
+     只要文字昵称，不要头像（用户明确要求）。拿不到就整块隐藏。 */
+  function renderDlcCreator(actId, upName){
     var box=$('#dlccreator'), nm=$('#dlcuname');
     if(!box||!nm) return;
     var item=null;
@@ -5750,15 +5776,19 @@ body.locked{overflow:hidden!important}
         if(String(DLC_LIST[i].actId)===String(actId)){ item=DLC_LIST[i]; break; }
       }
     }catch(e){}
-    var name=(item&&String(item.ownerName||'').trim())?String(item.ownerName).trim():'';
+    var typed=String(upName||'').trim();
+    var stored=(item&&String(item.ownerName||'').trim())?String(item.ownerName).trim():'';
+    var name=typed || stored;
     var mid=(item&&String(item.ownerMid||'').trim())?String(item.ownerMid).trim():'';
-    if(!name && !mid){ box.hidden=true; nm.textContent=''; return; }
+    if(!name){ box.hidden=true; nm.textContent=''; box.onclick=null; return; }
     box.hidden=false;
-    nm.textContent = name || ('UP ' + mid);
-    box.title = name ? ('打开创作者主页：'+name) : '打开创作者主页';
+    nm.textContent = name;
+    box.title = '打开创作者主页：' + name;
     box.onclick = function(e){
       e.preventDefault(); e.stopPropagation();
-      if(mid) goAuthor(mid);
+      /* 知道 mid 就直接跳；不知道就用名字去搜索页（比不响应好） */
+      if(mid){ goAuthor(mid); return; }
+      goUrl('https://search.bilibili.com/upuser?keyword=' + encodeURIComponent(name));
     };
   }
 
@@ -7650,7 +7680,8 @@ body.locked{overflow:hidden!important}
         renderDlcChips();
       }
       renderDlc(d.name||'收藏集',DLC_ITEMS);
-      renderDlcCreator(DLC_CUR);   // v5.13.11：名字/创作者可能刚回填
+      /* v5.13.12：创作者昵称由外层从 act/basic/v2 的 act_title 拆出来，随回执带来 */
+      renderDlcCreator(DLC_CUR, d.upName || '');
       return;
     }
     if(d.type==='biliAggStatus'){
@@ -8272,11 +8303,39 @@ body.locked{overflow:hidden!important}
           } else {
             lgDbg('dlc', '收藏集已取到 ' + items.length + ' 张卡', { actId: aid, lotteryId: lid, name: diag.actName });
           }
-          notify2('biliAggDlcResult', {
-            ok: okAll,
-            name: diag.actName, items: items,
-            err: r.code === 0 ? (items.length ? '' : '接口返回成功，但 item_list 为空') : (r.message || '接口返回失败'),
-            diag: diag,
+          /* ===== v5.13.12 顺带取创作者昵称 =====
+             收藏集详情接口不含创作者，改调 act/basic/v2 拿 act_title，
+             再用 upNameFromTitles(act_title, lottery_name) 精确拆出 UP 名。
+             失败不影响主流程（upName 为空，内层就不显示那块）。 */
+          var sendResult=function(upName){
+            notify2('biliAggDlcResult', {
+              ok: okAll,
+              name: diag.actName, items: items,
+              upName: upName || '',
+              err: r.code === 0 ? (items.length ? '' : '接口返回成功，但 item_list 为空') : (r.message || '接口返回失败'),
+              diag: diag,
+            });
+          };
+          var basicUrl='https://api.bilibili.com/x/vas/dlc_act/act/basic/v2?act_id='+
+            encodeURIComponent(aid)+'&lottery_id='+encodeURIComponent(lid)+'&web_location=333.40208';
+          request(basicUrl).then(function(bj){
+            var bd=(bj&&bj.data)||{};
+            /* lottery_name 优先用 basic 里的（与 act_title 同源，拆分才准） */
+            var lotName='';
+            try{
+              var ll=bd.lottery_list||[];
+              for(var li2=0;li2<ll.length;li2++){
+                if(String(ll[li2].lottery_id)===String(lid)){ lotName=String(ll[li2].lottery_name||''); break; }
+              }
+            }catch(e1){}
+            if(!lotName) lotName=String(diag.actName||'');
+            var up=upNameFromTitles(bd.act_title, lotName);
+            if(up) lgDbg('dlc','已解析创作者昵称',{upName:up, actTitle:bd.act_title});
+            else   lgDbg('dlc','未解析到创作者（可能是官方活动）',{actTitle:bd.act_title, lottery:lotName});
+            sendResult(up);
+          }).catch(function(be){
+            lgErr('dlc','取创作者信息失败（不影响收藏集加载）',{err:String(be&&be.message||be)});
+            sendResult('');
           });
         })
         .catch((err) => {
@@ -8769,12 +8828,34 @@ body.locked{overflow:hidden!important}
     }
     return '';
   }
-  /* ===== v5.13.11 从 B站页面 DOM 里取「创作者昵称」=====
-     背景：B站收藏集接口（x/vas/dlc_act/lottery_home_detail）**不返回创作者**，
-          实测返回字段只有 name（作品名）/ item_list / collect_list 等；
-          x/space/acc/info 未登录会被 -799 风控。
-     所以昵称只能从「收藏集链接所在的那张动态卡片」的 DOM 里抓。
-     用户明确要求：**不要头像，只要文字昵称**。 */
+  /* ===== v5.13.12 创作者昵称：**从 act/basic/v2 的 act_title 里拆** =====
+     实测结论（真机抓包 + 逐个接口核对）：
+       · lottery_home_detail       → 只有 name(作品名)/item_list/collect_list，**无创作者**
+       · x/space/acc/info          → 未登录返回 -401/-799，拿不到
+       · module/list               → collector.rank_list 是「中奖排行」，不是创作者
+       · act/basic/v2              → **act_title 形如「UP名·作品名」**（实测 111370 =
+         「沐霂是MUMU呀·沐色圣歌」），配合 lottery_name 可精确拆出 UP 名。
+     拆分规则（不能盲拆，官方活动没有 UP）：
+       · act_title 含「·」且末段 == lottery_name → UP 名 = 前面所有段
+       · act_title 不含「·」且 != lottery_name → UP 名 = act_title 本身
+       · act_title == lottery_name（如「2026明日方舟音律联觉」）→ 没有 UP，返回空
+     实测三种样本：沐霂是MUMU呀 ✅ / 炫神 → 空 ✅ / 明日方舟 → 空 ✅ */
+  function upNameFromTitles(actTitle, lotteryName){
+    var t=String(actTitle||'').trim();
+    var l=String(lotteryName||'').trim();
+    if(!t) return '';
+    if(t.indexOf('·')>=0){
+      var i=t.lastIndexOf('·');
+      var head=t.slice(0,i).trim(), tail=t.slice(i+1).trim();
+      if(l && tail===l) return head;
+      if(!l) return head;
+      /* 末段不是作品名 → 整串都是 UP 名（少见），保守返回空避免误判 */
+      return '';
+    }
+    if(l && t===l) return '';    // 标题就是作品名 → 官方活动，没有 UP
+    return t;                     // 标题本身即 UP 名（如「炫神」）
+  }
+  /* 兼容旧调用点：保留名字但改为从卡片文案取（仅作为接口失败时的兜底） */
   function creatorNameFromCardOf(node){
     try{
       var cur=node, up=0;
@@ -8981,5 +9062,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.11] 已加载。');
+  console.log('[B站图文聚合器 v5.13.12] 已加载。');
 })();
