@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.18
+// @version      5.13.19
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,29 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.19 【切换按钮挪到画面左右外侧，删掉贴窗口边缘的那一组】
+//              用户要求：把「上一个/下一个」从画面里面挪到画面左右**外侧**，
+//              并把贴在浏览器窗口最左/最右边缘的那一组删掉。
+//              结构改法：
+//                · 删除挂在 #dlv 层、绝对定位贴窗口边缘的 .vnav.out
+//                  （#dlvprev / #dlvnext）——CSS、HTML、事件绑定、死引用一并清掉
+//                · 画面内那两颗改为 wrap 的兄弟节点，走 flex 行布局：
+//                  wrap = [prevIn] [.dlvvidbox(视频 + × / ⛶ / 计数)] [nextIn]，
+//                  左右次序用 order:-1 / order:1 锁死，不再用绝对定位
+//                · #dlv .vnav 由 position:absolute 改回 position:relative + flex:0 0 auto
+//                · 全屏（wrap:fullscreen）时按钮才回到画面内浮层：
+//                  position:absolute + left/right:14px + top:50% translateY(-50%)，
+//                  保证全屏下仍能切换；禁用态保留居中不跑偏
+//                · dlcVideoFit 左右各让出 46px 按钮 + 10px 间距（pad 72 → 128），
+//                  画面不再被按钮压住
+//              实测（headless Chrome + CDP，视口 1254x700）：
+//                窗口态 wrap=[72,69.5,1110,561]、video=[128,69.5,998,561]、
+//                prev=[72,327,46,46]、next=[1136,327,46,46]，两侧间隙均 10px，
+//                画面在 stage 内居中偏移 0；「点画面外退出」左右各留 128px 空白区；
+//                页面内 .vnav.out 残留 0 个；CDP 合成点击 #dlvprevIn → 步进 -1 生效
+//                全屏态（把样式表 :fullscreen 规则改写为等价 .__simfs 后实测）：
+//                wrap=box=video=1254x700，prev=[14,327]、next=[1194,327] 垂直居中，
+//                禁用态 opacity .22 且 transform 仍为 translateY(-50%)
 // @changelog    v5.13.18 【修「标签栏出现动态里根本没有的收藏集」——归属必须有证据】
 //              用户反馈：收藏集标签页里有一批在该UP动态中根本不存在的收藏集，
 //              点进去却能正常展示。确实是缓存问题，而且三条来源都坐实了：
@@ -67,14 +90,6 @@
 //                实测（换源时把 videoWidth 归 0 的真实桩）：
 //                  帧序列变为 1110x624 → 401x712（一帧到位，且 401x712 就是最终尺寸）
 //                  塌成 300x150 的帧数 0/12
-// @changelog    v5.13.16 【修「无法进入全屏播放」+ 切换图标改成左右 ‹ ›】
-//              真机复现故障链：用户点 video 原生控制条的全屏键 → 浏览器让 <video>
-//              自己成为全屏元素 → 按钮在 wrap 里不在全屏子树 → 接管逻辑 exit +
-//              setTimeout 再请求 → 已脱离用户手势 → 浏览器拒绝 → 完全没全屏，
-//              表现为「点了没反应」。本版改为：原型级重定向 requestFullscreen 同步
-//              转交容器 + 去掉 exit 后异步 re-request。（禁用原生键部分已被 v5.13.17 撤回）
-//              图标从上下箭头改成左右尖角，并把「里面那套」改到画面左右两侧，
-//              顺带让上一版「上下两颗重叠 4px」的问题从结构上消失。
 // @changelog 更早版本的完整更新记录见同目录 CHANGELOG.md（含每版根因、实测数据与审计记录）。
 // @match        https://t.bilibili.com/*
 // @match        https://www.bilibili.com/*
@@ -2073,14 +2088,18 @@ body.locked{overflow:hidden!important}
 #dlv .dlvstage video{max-width:100%;max-height:100%;width:auto;height:auto;
   object-fit:contain;display:block;
   border-radius:6px;background:#000;box-shadow:0 10px 40px var(--shadow-lg);cursor:default}
-/* ===== v5.13.15 视频「上一个 / 下一个」切换按钮（图标形式，两套）=====
-   .vnav.out：在视频**外面**（挂在 #dlv 上）。非全屏时最好点，
-     且不会被视频原生控制条挡住。
-   .vnav.in ：在视频**里面**（挂在 #dlvvidwrap 上）。
-     全屏时只有 wrap 进了全屏，#dlv 层的 out 按钮不在渲染树里，
-     所以全屏必须靠 in 这套 —— 这正是用户要求「里面也要有」的原因。
+/* ===== v5.13.19 视频「上一个 / 下一个」切换按钮：移到画面左右**外侧** =====
+   v5.13.15 曾做两套：.vnav.out 贴浏览器窗口最边缘、.vnav.in 浮在画面里面。
+   用户要求：只留一套，且从「画面里面」挪到「画面左右边缘外侧」，
+   贴在浏览器窗口最左/最右边缘的那套删掉。
+   做法：按钮是 #dlvvidwrap 内的正常流 flex 项，视频居中，
+   两侧各让出「46px 按钮 + 10px 间距」的槽位 ——
+   所以窗口模式下按钮必然落在画面之外，既不压画面，
+   也不会被画面底部的原生控制条挡住。
+   全屏时画面铺满整屏、没有「外侧」可言，才退回绝对定位浮在画面左右；
+   按钮是 wrap 的子节点，仍在全屏子树里，所以全屏可见。
    按钮一律 pointer-events:auto，避免被 .dlvcap 的 pointer-events:none 连带。 */
-#dlv .vnav{position:absolute;width:46px;height:46px;border-radius:50%;border:none;
+#dlv .vnav{position:relative;flex:0 0 auto;width:46px;height:46px;border-radius:50%;border:none;
   background:var(--nav-soft);color:var(--on-scrim);cursor:pointer;padding:0;
   display:flex;align-items:center;justify-content:center;z-index:4;
   pointer-events:auto;transition:background .12s,opacity .12s}
@@ -2088,32 +2107,34 @@ body.locked{overflow:hidden!important}
 #dlv .vnav:active{transform:scale(.93)}
 #dlv .vnav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.4;
   stroke-linecap:round;stroke-linejoin:round;display:block}
-/* 外面那套：贴在视频两侧留白上（stage 左右各 72px padding） */
-#dlv .vnav.out{top:50%;transform:translateY(-50%)}
-#dlv .vnav.out:active{transform:translateY(-50%) scale(.93)}
-#dlv .vnav.out#dlvprev{left:14px}
-#dlv .vnav.out#dlvnext{right:14px}
-/* 里面那套：贴在视频画面左右两侧（与图片查看器同一视觉语言），
-   全屏时同样有效。改成左右后，先前「上下两颗重叠 4px」的问题自然消失。 */
-#dlv .vnav.in{top:50%;transform:translateY(-50%);opacity:.8}
+/* 窗口模式：在流内，用 order 把画面夹在中间（DOM 顺序已是 上一个→画面→下一个） */
+#dlv .vnav.in{opacity:.85}
+#dlv .vnav.in#dlvprevIn{order:-1}
+#dlv .vnav.in#dlvnextIn{order:1}
 #dlv .vnav.in:hover{opacity:1}
-#dlv .vnav.in:active{transform:translateY(-50%) scale(.93)}
-#dlv .vnav.in#dlvprevIn{left:12px}
-#dlv .vnav.in#dlvnextIn{right:12px}
-/* 视频容器：全屏时由它代表「整个画面」，in 按钮是它的子节点才不会被全屏丢掉 */
+/* 视频容器：全屏时由它代表「整个画面」，按钮是它的子节点才不会被全屏丢掉 */
 #dlv .dlvvidwrap{position:relative;display:flex;align-items:center;justify-content:center;
-  max-width:100%;min-width:0;
-  /* v5.13.15：min-height 不是装饰 —— 视频元数据未到（或源失效）时，
-     wrap 高度会塌成 0，此时 top:16 与 bottom:76 的两颗按钮会完全重叠，
-     实测点「上一个」实际命中的是「下一个」。留足 180px 让两者永不打架。 */
+  gap:10px;max-width:100%;min-width:0;
+  /* min-height 不是装饰：视频元数据未到（或源失效）时 wrap 高度会塌成 0，
+     留一点高度让按钮不至于挤在一条线上。 */
   min-height:260px}
-#dlv .dlvvidwrap:fullscreen{width:100vw;height:100vh;background:#000}
+/* 画面本体：×/⛶/序号的定位基准 —— 贴画面角，而不是贴按钮槽位 */
+#dlv .dlvvidbox{position:relative;display:flex;align-items:center;justify-content:center;
+  flex:0 1 auto;min-width:0;max-width:100%;max-height:100%}
+/* ===== 全屏：画面铺满，按钮退回浮层 ===== */
+#dlv .dlvvidwrap:fullscreen{width:100vw;height:100vh;gap:0;min-height:0;background:#000}
 #dlv .dlvvidwrap:fullscreen video{width:100%;height:100%;max-width:100%;max-height:100%;
   object-fit:contain;border-radius:0;box-shadow:none}
+#dlv .dlvvidwrap:fullscreen .dlvvidbox{width:100%;height:100%;max-width:none;max-height:none}
+#dlv .dlvvidwrap:fullscreen .vnav.in{position:absolute;top:50%;transform:translateY(-50%)}
+#dlv .dlvvidwrap:fullscreen .vnav.in:active{transform:translateY(-50%) scale(.93)}
+#dlv .dlvvidwrap:fullscreen .vnav.in#dlvprevIn{left:14px}
+#dlv .dlvvidwrap:fullscreen .vnav.in#dlvnextIn{right:14px}
 /* 只有一部视频时，切换按钮不该假装能按 */
 #dlv .vnav[disabled]{opacity:.22;cursor:default}
 #dlv .vnav[disabled]:hover{background:var(--nav-soft)}
-#dlv .vnav[disabled]:active{transform:translateY(-50%)}
+#dlv .vnav[disabled]:active{transform:none}
+#dlv .dlvvidwrap:fullscreen .vnav[disabled]:active{transform:translateY(-50%)}
 /* 容器内的 ×、⛶、序号：全屏时唯一可见的一组，所以必须挂在 wrap 内 */
 #dlv .vchrome{position:absolute;width:38px;height:38px;border-radius:50%;border:none;
   background:var(--nav-soft);color:var(--on-scrim);cursor:pointer;padding:0;z-index:5;
@@ -2252,7 +2273,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.18</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.19</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2491,13 +2512,10 @@ body.locked{overflow:hidden!important}
     <div class="dlcgrid" id="dlcgrid"></div>
   </div>
   <!-- v5.8.0 全屏查看层（v5.13.15 起只放视频）。点画面外退出，Esc 退出。
-       v5.13.15：视频支持「上一个 / 下一个」切换。按钮做两套——
-         · .vnav.out 在视频**外面**（#dlv 层，非全屏时最好点）
-         · .vnav.in  在视频**里面**（随容器一起进全屏；原生全屏只让 video
-           自己铺满，DOM 兄弟节点全不可见，所以全屏时必须靠里面这套） -->
+       v5.13.19：切换按钮只剩一套，挂在 #dlvvidwrap 内、画面的左右**外侧**
+       （贴浏览器窗口最左/最右边缘的 .vnav.out 这套已按用户要求删除）。
+       全屏时画面铺满整屏，按钮退回绝对定位浮在画面左右，随容器一起进全屏。 -->
   <div id="dlv">
-    <button class="vnav out" id="dlvprev" title="上一个视频（←）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
-    <button class="vnav out" id="dlvnext" title="下一个视频（→）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg></button>
     <span class="dlvclose" id="dlvclose" title="关闭（Esc）">×</span>
     <div class="dlvstage" id="dlvstage"></div>
     <div class="dlvcap" id="dlvcap"></div>
@@ -6260,7 +6278,7 @@ body.locked{overflow:hidden!important}
   function dlcViewerPaint(){
     var list=dlcViewerList();
     var o=list[DLV_IDX];if(!o){dlcViewerClose();return;}
-    var stage=$('#dlvstage'), capEl=$('#dlvcap'), navL=$('#dlvprev'), navR=$('#dlvnext');
+    var stage=$('#dlvstage'), capEl=$('#dlvcap');
     if(!stage)return;
     var showVid=!!o.vid;
     DLV_VIDEO=showVid;
@@ -6320,8 +6338,7 @@ body.locked{overflow:hidden!important}
     if(capEl)capEl.innerHTML='<b>'+esc(o.name)+'</b>'+
       '<span class="dlvpos">'+(DLV_IDX+1)+' / '+list.length+'</span>'+
       '<span class="dlvhint">'+(showVid?'点画面播放/暂停 · 点画面外退出':'点画面外或按 Esc 退出')+'</span>';
-    if(navL)navL.style.display=list.length>1?'':'none';
-    if(navR)navR.style.display=list.length>1?'':'none';
+
   }
   function dlcViewerStep(d){
     var list=dlcViewerList();
@@ -6334,8 +6351,7 @@ body.locked{overflow:hidden!important}
     if(box){box.classList.remove('show');}
     var stage=$('#dlvstage');
     if(stage)stage.innerHTML='';   // 关键：清掉 <video>，停流、释放解码器
-    ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.style.display='';});
-    ['#dlvprev','#dlvnext'].forEach(function(s){var e=$(s);if(e)e.disabled=false;});
+    /* v5.13.19：#dlvprev/#dlvnext 已从 DOM 删除，这里不再需要复位它们的显隐 */
     document.body.classList.remove('locked');
     if(dlcFsEl()) dlcExitFs();          // 全屏里关闭：先退出，别让页面卡在裸黑屏
     DLV_VIDX=-1;
@@ -6483,8 +6499,9 @@ body.locked{overflow:hidden!important}
     if(dlcInFs()){ v.style.width=''; v.style.height=''; return; }
     var nw=v.videoWidth||0, nh=v.videoHeight||0;
     if(!nw||!nh){ nw=(+estW||0); nh=(+estH||0); }   // 元数据未到：用已知比例顶上
-    if(!nw||!nh)return;                      // 连已知比例也没有：保持现状
-    var pad=72, topPad=24, botPad=64;
+    /* v5.13.19：画面左右还要让出切换按钮的槽位（46px 按钮 + 10px 间距 = 56px/侧 = 112px），
+       否则按钮会把画面挤出可用宽度之外。stage 自身左右各 72px padding，这里再加 56px/侧。 */
+    var pad=72+56, topPad=24, botPad=64;
     var availW=window.innerWidth-pad*2, availH=window.innerHeight-topPad-botPad;
     if(!(availW>0&&availH>0))return;
     var r=Math.min(availW/nw, availH/nh);
@@ -6501,14 +6518,14 @@ body.locked{overflow:hidden!important}
     stage.appendChild(wrap);
     /* ×、⛶、序号 必须挂在 wrap 内：原生全屏只让「全屏元素及其子节点」可见，
        挂在 #dlv 层的那一套在全屏时用户根本看不见（用户提的正是这点）。 */
-    var mk=function(tag,cls,id,ttl,d){
+    var mk=function(tag,cls,id,ttl,d,par){
       var e=document.createElement(tag);
       if(id)e.id=id;
       if(cls)e.className=cls;
       if(ttl)e.title=ttl;
       if(tag==="button")e.type="button";
       if(d)e.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+d+'"/></svg>';
-      wrap.appendChild(e); return e;
+      (par||wrap).appendChild(e); return e;
     };
     var v=document.createElement("video");
     v.id="dlvvideo";
@@ -6520,20 +6537,24 @@ body.locked{overflow:hidden!important}
        用户习惯的入口。真正的解法是下面的原型级重定向：原生键请求 video
        全屏时**同步**转交给容器，仍在同一次用户手势内，所以能成功，按钮也可见。
        现在原生全屏键与我们的 ⛶ 行为一致，两个都能用。 */
-    wrap.appendChild(v);
-    mk("button","vnav in","dlvprevIn","上一个视频（←）","M14.5 6l-6 6 6 6");
-    mk("button","vnav in","dlvnextIn","下一个视频（→）","M9.5 6l6 6-6 6");
-    mk("button","vchrome in vclose","dlvcloseIn","关闭（Esc）","M6 6l12 12M18 6L6 18");
-    mk("button","vchrome in vfs","dlvfsIn","全屏 / 退出全屏（F）","M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
+    /* ===== v5.13.19 结构：wrap = [上一个] [.dlvvidbox：画面 + ×/⛶/序号] [下一个]
+       按钮在正常流内 → 窗口模式下必然位于画面左右**外侧**（不再压在画面上）；
+       全屏时 CSS 把它们改回绝对定位浮在画面左右（.dlvvidwrap:fullscreen）。
+       ×/⛶/序号挂进 .dlvvidbox，所以是贴画面角，而不是贴按钮槽位。 */
+    var box=document.createElement("div");
+    box.className="dlvvidbox"; box.id="dlvvidbox";
+    box.appendChild(v);
+    mk("button","vnav in","dlvprevIn","上一个视频（←）","M14.5 6l-6 6 6 6",wrap);
+    wrap.appendChild(box);
+    mk("button","vnav in","dlvnextIn","下一个视频（→）","M9.5 6l6 6-6 6",wrap);
+    mk("button","vchrome in vclose","dlvcloseIn","关闭（Esc）","M6 6l12 12M18 6L6 18",box);
+    mk("button","vchrome in vfs","dlvfsIn","全屏 / 退出全屏（F）","M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",box);
     var pin=document.createElement("span");
     pin.className="vpos in"; pin.id="dlvposIn";
-    wrap.appendChild(pin);
-    /* 绑定只做一次（控件常驻，不再随切换重建） */
+    box.appendChild(pin);
+    /* 绑定只做一次（控件常驻，不再随切换重建）。
+       #dlvprev/#dlvnext（贴浏览器窗口边缘那套）已在 v5.13.19 删除，绑定随之移除。 */
     [[ "#dlvprevIn", -1 ], [ "#dlvnextIn", 1 ]].forEach(function(p){
-      var e=$(p[0]); if(!e)return;
-      e.onclick=function(ev){ ev.stopPropagation(); dlcVideoStep(p[1]); };
-    });
-    [[ "#dlvprev", -1 ], [ "#dlvnext", 1 ]].forEach(function(p){
       var e=$(p[0]); if(!e)return;
       e.onclick=function(ev){ ev.stopPropagation(); dlcVideoStep(p[1]); };
     });
@@ -6571,7 +6592,7 @@ body.locked{overflow:hidden!important}
     /* 立刻用新卡已知比例定尺寸，让中间态就是接近最终尺寸的状态 */
     dlcVideoFit(o.w, o.h);
     v.play().catch(function(){});
-    [ "#dlvprevIn", "#dlvnextIn", "#dlvprev", "#dlvnext" ].forEach(function(id){
+    [ "#dlvprevIn", "#dlvnextIn" ].forEach(function(id){
       var e=$(id); if(e)e.disabled=!navable;
     });
     var pin=$("#dlvposIn");
@@ -6825,7 +6846,9 @@ body.locked{overflow:hidden!important}
     var dvc=$('#dlvclose');if(dvc)dvc.onclick=function(e){e.stopPropagation();dlcViewerClose();};
     /* v5.13.15：#dlvprev/#dlvnext 改由 dlcVideoPaint() 统一绑到 dlcVideoStep，
        这里不再重复绑定 —— 旧代码绑的是 dlcViewerStep（图片查看器），
-       而 #dlv 现在只放视频；两处都绑同一个元素只会互相覆盖。 */
+       而 #dlv 现在只放视频；两处都绑同一个元素只会互相覆盖。
+       v5.13.19：#dlvprev/#dlvnext 这两个按钮本身已删除（用户要求去掉贴浏览器
+       窗口最边缘的那套），相关绑定代码一并移除。 */
     /* ===== v5.13.15 全屏接管 =====
        用户要求切换按钮「视频里面和视频外分别要有」，原因正是
        「视频全屏的话，视频外就看不到了」。
@@ -9356,5 +9379,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.18] 已加载。');
+  console.log('[B站图文聚合器 v5.13.19] 已加载。');
 })();

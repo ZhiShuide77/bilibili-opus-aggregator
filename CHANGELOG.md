@@ -14,6 +14,7 @@
 
 | 版本 | 一句话 |
 |---|---|
+| v5.13.19 | 切换按钮从画面内挪到画面左右**外侧**，删掉贴窗口边缘的 #dlvprev/#dlvnext 那一组；全屏时按钮浮在画面左右、居中不跑偏 |
 | v5.13.18 | 修「标签栏出现动态里根本没有的收藏集」：midFromCardOf 越出卡片抓到第一张卡的UP + space页无条件用pageMid + others跨UP灌入 → 引入归属证据等级 ev 全程贯穿 |
 | v5.13.17 | 撤回禁用原生全屏键；修小屏切换闪烁（清空内联尺寸致塌成 300x150 再跳回，改用卡片已知 w/h 顶上） |
 | v5.13.16 | 修「无法进入全屏播放」：用户点的是 video 原生全屏键，脱离手势被拒 → 去掉原生键 + 原型级同步重定向到容器；图标改成左右 ‹ › |
@@ -111,6 +112,60 @@
 ---
 
 ## 详细记录
+
+### v5.13.19
+
+【切换按钮挪到画面左右外侧 + 删掉贴窗口边缘的那一组】
+
+用户要求：
+
+> 上一个/下一个视频切换按钮从播放器内部挪到画面左右边缘外侧，并删掉贴在浏览器窗口最左/最右边缘的那一组按钮。
+
+#### 原来有两套，两套都不合适
+
+| 那一组 | 原来的位置 | 问题 |
+|---|---|---|
+| .vnav.out（#dlvprev / #dlvnext） | 挂在 #dlv 层，绝对定位 left:14px / right:14px，而 #dlv 就是整屏 → 实际贴在浏览器窗口最左/最右边缘 | 离画面十万八千里、像窗口装饰，还容易误触 |
+| .vnav.in（#dlvprevIn / #dlvnextIn） | 绝对定位在 wrap 内 left:12px / right:12px | 压在画面上，小窗口时直接盖住视频边缘 |
+
+#### 改法
+
+- **删掉 .vnav.out 整套**：CSS 规则组、#dlv 里的两个 <button>、dlcVideoChrome 里的 [#dlvprev,-1]/[#dlvnext,1] 绑定，以及 dlcViewerPaint / dlcViewerClose 里对 #dlvprev / #dlvnext 的死引用（那条查看器路径已无调用点，属旧懒加载残留）。
+- **画面内那两颗改成 wrap 的兄弟节点**，走 flex 行布局：
+  ```
+  wrap = [dlvprevIn] [.dlvvidbox(视频 + × / ⛶ / 计数)] [dlvnextIn]
+  ```
+  左右次序用 `#dlvprevIn{order:-1}` / `#dlvnextIn{order:1}` 锁死，不再依赖绝对定位；`#dlv .vnav` 由 `position:absolute` 改回 `position:relative;flex:0 0 auto`。
+- **新增 #dlv .dlvvidbox**：视频与 × / ⛶ / 计数徽标的定位锚点。原来这些绝对定位是相对 wrap 的，现在中间多了按钮槽，必须改成相对画面框，否则徽标会飘到按钮上。
+- **全屏时才回到画面内浮层**：`#dlv .dlvvidwrap:fullscreen .vnav.in{position:absolute;top:50%;transform:translateY(-50%)}`，左 `left:14px`、右 `right:14px`。全屏画面铺满整屏，按钮只剩这一个合理位置；并单独补了 `:fullscreen .vnav[disabled]:active{transform:translateY(-50%)}`，避免禁用态点一下把居中顶掉。
+- **dlcVideoFit 让位**：`var pad=72+56`，即 stage padding 72 之外再各让 46px 按钮 + 10px 间距，画面不再被按钮压住。
+
+#### 实测（headless Chrome + CDP，视口 1254x700）
+
+窗口态（真机测量元素矩形）：
+
+```
+wrap  [72, 69.5, 1110, 561]
+video [128, 69.5, 998, 561]
+prev  [72, 327, 46, 46]      next [1136, 327, 46, 46]
+prevGapToBox = nextGapToBox = 10
+boxCenteredInStage = 0
+页面内 .vnav.out 残留 = 0
+「点画面外退出」的空白区：左右各 128px
+CDP 合成点击 #dlvprevIn → window.STEPS = [-1]
+```
+
+全屏态（headless 拿不到真全屏，故把样式表里所有 `:fullscreen` 规则按选择器改写为等价 `.__simfs` 后注入，**同一声明、真实布局引擎**）：
+
+```
+wrap = box = video = [0, 0, 1254, 700]
+prev [14, 327]      next [1194, 327]      （垂直居中）
+禁用态：opacity .22，transform matrix(1,0,0,1,0,-23) → translateY(-50%) 保持居中
+```
+
+#### 说明
+
+真全屏下 `dlcVideoFit` 走「清空内联宽高」分支，交给 `:fullscreen video{width:100%;height:100%}` 铺满；该分支单独验证过（清内联后 video 计算尺寸 = 1254x700）。
 
 ### v5.13.18
 
