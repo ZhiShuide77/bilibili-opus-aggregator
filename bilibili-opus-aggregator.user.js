@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.19
+// @version      5.13.20
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,24 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.20 【画面上方的 ×/⛶/序号改为只在全屏显示，去掉重复】
+//              用户反馈「按键重复」：正常观看视频时，画面上方浮着「视频 N/M」
+//              序号、全屏 ⛶、退出 × 这一组，而画面下方的说明栏（#dlvcap：
+//              标题 + 视频 N/M）与视频自带控制条里的全屏键都已经有这些信息，
+//              浮在画面上就是重复。
+//              改法：这组（.vchrome.in / .vpos.in）在正常模式整组 display:none，
+//              仅在全屏（.dlvvidwrap:fullscreen）时显示 —— 全屏时画面铺满整屏，
+//              下方说明栏不在全屏子树里、用户看不见，这组是全屏里唯一的
+//              退出 / 全屏 / 序号入口，必须留着。
+//              元素与绑定一律不动（仍挂在 .dlvvidbox 内、随容器进全屏），
+//              只改 CSS 显示条件，因此全屏几何、切换、禁用态均无变化。
+//              实测（headless Chrome + CDP，视口 1254x700）：
+//                正常模式 .vchrome.in / .vpos.in 计算样式 display=none，
+//                画面上方不再有任何浮层；#dlvcap 内「视频 N/M」仍在，
+//                画面几何（wrap/video/prev/next）与 v5.13.19 完全一致；
+//                全屏模拟（:fullscreen 规则改写为等价 .__simfs 后注入）：
+//                ×=[1204,12]、⛶=[1158,12]、序号=[16,18] 正常显示，
+//                几何与 v5.13.19 全屏态一致，无回归。
 // @changelog    v5.13.19 【切换按钮挪到画面左右外侧，删掉贴窗口边缘的那一组】
 //              用户要求：把「上一个/下一个」从画面里面挪到画面左右**外侧**，
 //              并把贴在浏览器窗口最左/最右边缘的那一组删掉。
@@ -2118,7 +2136,7 @@ body.locked{overflow:hidden!important}
   /* min-height 不是装饰：视频元数据未到（或源失效）时 wrap 高度会塌成 0，
      留一点高度让按钮不至于挤在一条线上。 */
   min-height:260px}
-/* 画面本体：×/⛶/序号的定位基准 —— 贴画面角，而不是贴按钮槽位 */
+/* 画面本体：×/⛶/序号的定位基准（v5.13.20 起这组只在全屏显示） */
 #dlv .dlvvidbox{position:relative;display:flex;align-items:center;justify-content:center;
   flex:0 1 auto;min-width:0;max-width:100%;max-height:100%}
 /* ===== 全屏：画面铺满，按钮退回浮层 ===== */
@@ -2135,7 +2153,11 @@ body.locked{overflow:hidden!important}
 #dlv .vnav[disabled]:hover{background:var(--nav-soft)}
 #dlv .vnav[disabled]:active{transform:none}
 #dlv .dlvvidwrap:fullscreen .vnav[disabled]:active{transform:translateY(-50%)}
-/* 容器内的 ×、⛶、序号：全屏时唯一可见的一组，所以必须挂在 wrap 内 */
+/* 容器内的 ×、⛶、序号：**只在全屏**出现（v5.13.20）。
+   用户反馈「按键重复」：正常观看时，画面上方浮的这一套，与画面下方的说明栏
+   （#dlvcap：标题 + 视频 N/M）以及视频自带控制条里的全屏键重复了，不需要。
+   所以正常模式整组隐藏；全屏时画面铺满、下方说明栏不在全屏子树里看不见，
+   这组才浮出来，作为全屏里唯一的退出 / 全屏 / 序号入口。 */
 #dlv .vchrome{position:absolute;width:38px;height:38px;border-radius:50%;border:none;
   background:var(--nav-soft);color:var(--on-scrim);cursor:pointer;padding:0;z-index:5;
   display:flex;align-items:center;justify-content:center;pointer-events:auto}
@@ -2146,9 +2168,13 @@ body.locked{overflow:hidden!important}
 #dlv .vfs.in{top:12px;right:58px}
 #dlv .vpos.in{position:absolute;top:18px;left:16px;font-size:12px;color:var(--on-scrim);
   background:var(--nav-soft);padding:4px 10px;border-radius:999px;z-index:5;pointer-events:none}
-/* 非全屏时这组也显示，但不妨碍操作（半透明，悬停才实） */
-#dlv .vchrome.in,#dlv .vpos.in{opacity:.55}
-#dlv .dlvvidwrap:hover .vchrome.in{opacity:1}
+/* v5.13.20：正常模式整组隐藏 —— 这些信息画面下方已有，浮在画面上属重复 */
+#dlv .vchrome.in,#dlv .vpos.in{display:none}
+/* 全屏时才显示：画面铺满整屏，下方说明栏不在全屏子树内，这组是唯一入口 */
+#dlv .dlvvidwrap:fullscreen .vchrome.in{display:flex}
+#dlv .dlvvidwrap:fullscreen .vpos.in{display:block}
+#dlv .dlvvidwrap:fullscreen .vchrome.in,#dlv .dlvvidwrap:fullscreen .vpos.in{opacity:.55}
+#dlv .dlvvidwrap:fullscreen:hover .vchrome.in{opacity:1}
 #dlv .dlvclose{position:absolute;top:14px;right:20px;font-size:34px;color:var(--on-scrim);cursor:pointer;
   z-index:3;line-height:1;user-select:none}
 #dlv .dlvclose:hover{color:var(--accent)}
@@ -2273,7 +2299,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.19</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.20</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2514,7 +2540,9 @@ body.locked{overflow:hidden!important}
   <!-- v5.8.0 全屏查看层（v5.13.15 起只放视频）。点画面外退出，Esc 退出。
        v5.13.19：切换按钮只剩一套，挂在 #dlvvidwrap 内、画面的左右**外侧**
        （贴浏览器窗口最左/最右边缘的 .vnav.out 这套已按用户要求删除）。
-       全屏时画面铺满整屏，按钮退回绝对定位浮在画面左右，随容器一起进全屏。 -->
+       全屏时画面铺满整屏，按钮退回绝对定位浮在画面左右，随容器一起进全屏。
+       v5.13.20：画面上方的 ×/⛶/序号改为**只在全屏**显示 —— 正常观看时这些
+       信息画面下方的说明栏与视频控制条里已有，浮在画面上属重复。 -->
   <div id="dlv">
     <span class="dlvclose" id="dlvclose" title="关闭（Esc）">×</span>
     <div class="dlvstage" id="dlvstage"></div>
@@ -6517,7 +6545,8 @@ body.locked{overflow:hidden!important}
     stage.innerHTML="";
     stage.appendChild(wrap);
     /* ×、⛶、序号 必须挂在 wrap 内：原生全屏只让「全屏元素及其子节点」可见，
-       挂在 #dlv 层的那一套在全屏时用户根本看不见（用户提的正是这点）。 */
+       挂在 #dlv 层的那一套在全屏时用户根本看不见（用户提的正是这点）。
+       v5.13.20：这组改为只在全屏显示，正常模式由下方说明栏 / 控制条承载，不重复。 */
     var mk=function(tag,cls,id,ttl,d,par){
       var e=document.createElement(tag);
       if(id)e.id=id;
@@ -6540,7 +6569,8 @@ body.locked{overflow:hidden!important}
     /* ===== v5.13.19 结构：wrap = [上一个] [.dlvvidbox：画面 + ×/⛶/序号] [下一个]
        按钮在正常流内 → 窗口模式下必然位于画面左右**外侧**（不再压在画面上）；
        全屏时 CSS 把它们改回绝对定位浮在画面左右（.dlvvidwrap:fullscreen）。
-       ×/⛶/序号挂进 .dlvvidbox，所以是贴画面角，而不是贴按钮槽位。 */
+       ×/⛶/序号挂进 .dlvvidbox，所以是贴画面角，而不是贴按钮槽位。
+       v5.13.20：×/⛶/序号只在全屏显示，正常模式不再重复浮在画面上。 */
     var box=document.createElement("div");
     box.className="dlvvidbox"; box.id="dlvvidbox";
     box.appendChild(v);
@@ -9379,5 +9409,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.19] 已加载。');
+  console.log('[B站图文聚合器 v5.13.20] 已加载。');
 })();
