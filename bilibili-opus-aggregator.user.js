@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.30
+// @version      5.13.31
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,9 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.31 【看图三处体验修复】①光标改自定义 SVG 白填充黑描边手型（系统纯白小手在浅色图上几乎看不见）；
+//              ②修「拖动松手在图片外会误关看图」——mouseup 后浏览器补发 click 命中 #cover 触发关闭，用 lastDragEnd 拦住 300ms；
+//              ③新增上下拖动退出：纵向拖动图片跟手移动、遮罩随距离渐隐(对齐 B 站)，过阈值(视口18%或180px)松手关闭，否则回弹恢复。
 // @changelog    v5.13.30 【滑动切图改为「甩动速度」判定，对齐 B 站】旧版看位移(视口18%或60px)——慢慢拖到边缘
 //              甚至拖到最边都会切；B 站看的是松手瞬间的速度：快速一甩才切，慢拖到哪都不切。改为记录最近120ms
 //              轨迹算甩动速度(阈值0.45px/ms)+最小位移24px，按速度方向切换；跟手位移加软边界(超视口30%后递减)更接近原生手感。
@@ -2018,7 +2021,11 @@ html[data-card-style="compact"] .card .ft{margin-top:6px;padding-top:6px;border-
 body.locked{overflow:hidden!important}
 #cover{position:fixed;inset:0;background:var(--viewer-scrim);z-index:9999;display:none}
 #cover.show{display:block}
-#bigimg{position:absolute;left:0;top:0;user-select:none;cursor:zoom-in;transform-origin:center center}
+/* v5.13.31：自定义手型光标（SVG 白填充+黑描边双层），避免系统纯白小手在浅色图上看不见。
+   热点取指尖位置(12,3)。grab=张开的抓取手，grabbing=收拢的抓握手。 */
+#bigimg{position:absolute;left:0;top:0;user-select:none;transform-origin:center center;
+  cursor:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'><g stroke='black' stroke-width='2.4' fill='white' stroke-linejoin='round' stroke-linecap='round'><path d='M12 14V5.2a1.9 1.9 0 0 1 3.8 0V13m0-1.2a1.9 1.9 0 0 1 3.8 0V14m0-1.4a1.9 1.9 0 0 1 3.8 0V21c0 4.4-3 7.6-7.4 7.6h-2.6c-2.6 0-4-1-5.4-3.2l-3.3-5.2a1.9 1.9 0 0 1 3-2.3L12 20.5z'/></g></svg>") 12 3, grab}
+#bigimg:active,#bigimg.grabbing{cursor:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'><g stroke='black' stroke-width='2.4' fill='white' stroke-linejoin='round' stroke-linecap='round'><path d='M9 15.5V8.5a1.8 1.8 0 0 1 3.6 0v5.2m0-2.6a1.8 1.8 0 0 1 3.6 0v3.2m0-2a1.8 1.8 0 0 1 3.6 0v3m0-1.6a1.7 1.7 0 0 1 3.4 0V20c0 4.6-3 7.8-7.5 7.8h-2c-2.4 0-3.8-1-5-3l-3.6-5.6a1.8 1.8 0 0 1 2.9-2.1l1.9 1.9z'/></g></svg>") 12 3, grabbing}
 #cover .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;background:var(--nav-soft);color:var(--on-scrim);font-size:30px;line-height:1;display:grid;place-items:center;cursor:pointer;z-index:10001;border:none;user-select:none;padding:0}
 #cover .nav:hover{background:var(--nav-hover)}
 #cover .nav:active{background:var(--nav-active)}
@@ -2361,7 +2368,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.30</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.31</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5019,6 +5026,32 @@ body.locked{overflow:hidden!important}
     panX=0;panY=0;panNX=0;panNY=0;applyTransform();
     setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
   }
+  /* ===== v5.13.31 遮罩随纵向拖动渐隐（对齐 B 站上下拖退出） =====
+     遮罩是 #cover 的背景色 var(--viewer-scrim, rgba(0,0,0,.2))。拖动时按纵向位移比例把它调淡，
+     拖得越远越透，能透出背后页面——就是 B 站那种「拖出去、背景浮出来」的观感。
+     mmToA：从当前 --viewer-scrim 解析出基础不透明度。 */
+  function baseScrimA(){
+    var v=getComputedStyle(document.documentElement).getPropertyValue('--viewer-scrim')||'';
+    var m=v.match(/rgba?\([^)]*,\s*([\d.]+)\s*\)/);   // 取 rgba 最后一个分量
+    if(m)return Math.max(0,Math.min(1,+m[1]));
+    return 0.2;
+  }
+  var _scrimBase=null;
+  function fadeScrimByDrag(dist){
+    var cover=$('#cover');if(!cover)return;
+    if(_scrimBase==null)_scrimBase=baseScrimA();
+    var th=Math.min(180,window.innerHeight*0.18);
+    var k=Math.min(1,dist/(th*1.6));           // 拖动到 1.6 倍阈值时完全透明
+    var a=_scrimBase*(1-k);
+    cover.style.background='rgba(0,0,0,'+a.toFixed(3)+')';
+  }
+  function fadeScrimRestore(){
+    var cover=$('#cover');if(!cover)return;
+    cover.style.transition='background '+SLIDE_MS+'ms ease';
+    cover.style.background='';                 // 清掉内联，回落到 --viewer-scrim
+    setTimeout(function(){ if(cover)cover.style.transition=''; },SLIDE_MS+20);
+    _scrimBase=null;
+  }
   function swipeSwitch(dir){
     var img=$('#bigimg');
     if(!img)return;
@@ -5074,9 +5107,9 @@ body.locked{overflow:hidden!important}
       var s=img.naturalWidth/img.offsetWidth;
       bigScale=Math.max(BIG_MIN,Math.min(BIG_MAX,s));
       zoomed=true;panX=0;panY=0;panNX=0;panNY=0;   // 放大回到居中
-      img.style.cursor='grab';
+      img.classList.remove('grabbing');
     }else{
-      resetZoom();img.style.cursor='zoom-in';
+      resetZoom();
     }
     applyTransform();
   }
@@ -5125,7 +5158,7 @@ body.locked{overflow:hidden!important}
     bi.onload=null;
     bi.onerror=null;
     var token=++bigToken;
-    bi.style.transform='';bi.style.width='';bi.style.height='';bi.style.cursor='zoom-in';
+    bi.style.transform='';bi.style.width='';bi.style.height='';bi.classList.remove('grabbing');
     /* v5.8.4 修「切下一张时上一张先放大到左上角，再跳到下一张」（用户报：时有时无）：
        #bigimg 是 position:absolute;left:0;top:0。上面那一行清空 width/height 之后，
        图片立刻按 **natural 尺寸**（收藏集原图 1242×1863，比视口还大）渲染并锚在左上角，
@@ -5164,6 +5197,9 @@ body.locked{overflow:hidden!important}
        下次打开第一帧会是一片空白（图藏着不出来）。 */
     var bi=$('#bigimg');
     if(bi){ bi.style.visibility=''; bi.style.left=''; bi.style.top=''; }
+    var cov=$('#cover');
+    if(cov){ cov.style.background=''; cov.style.transition=''; }   // v5.13.31：清掉纵向拖动渐隐留下的内联遮罩
+    _scrimBase=null;
     imgInfoHide();     // v5.13.27：关闭看图时收起属性面板
     BIG_SRC=null;   // v5.7.1：退出时还原数据源，别让图文页误用收藏集的图集
   }
@@ -5253,24 +5289,35 @@ body.locked{overflow:hidden!important}
   $('#next').onclick=function(e){e.stopPropagation();stepBig(1);};
   // 点图片本身：放大/还原；点遮罩空白：关闭；点说明栏：不关闭
   // 关键：拖动过就不算"点击"，否则拖完松手触发 click 会把放大状态还原
-  var dragMoved=false;
+  var dragMoved=false, lastDragEnd=0;
   $('#bigimg').onclick=function(e){
     e.stopPropagation();
     if(dragMoved){dragMoved=false;return;}   // 刚才是拖动，忽略这次 click
     toggleZoom(e);
   };
   $('#cap').onclick=function(e){e.stopPropagation();};
-  $('#cover').onclick=function(e){if(e.target.id==='cover')closeBig();};
+  /* v5.13.31：松手时若光标已移出图片、落在遮罩上，浏览器补发的 click 会命中 #cover → 误关看图。
+     用 lastDragEnd(拖动结束时间) 拦住拖动刚结束 300ms 内的 cover click。 */
+  $('#cover').onclick=function(e){
+    if(e.target.id!=='cover')return;
+    if(Date.now()-lastDragEnd<300)return;    // 刚拖动过：不当作「点空白关闭」
+    closeBig();
+  };
   /* 拖动分两种（对齐 B 站）：
      - 未放大：左右滑切图（跟手 → 过阈值滑出切上一/下一张，否则回弹）；
      - 放大后：平移 + 橡皮筋（抓着可拖出边界，松手柔和回弹）。 */
+  /* v5.13.31 拖动（未放大）三件事：
+     ①横向甩动 → 切图（速度判定，v5.13.30）；
+     ②纵向拖动 → 跟手上下移动 + 遮罩随距离渐隐，过阈值松手关闭（对齐 B 站）；
+     ③松手时若光标在图片外，不触发 cover 的「点空白关闭」（用 dragMoved 拦住 click）。 */
   $('#bigimg').addEventListener('mousedown',function(e){
     if(bigIdx<0)return;
     drag={x:e.clientX,y:e.clientY,nx:panNX,ny:panNY,mode:zoomed?'pan':'swipe',
-          t0:(e.timeStamp||Date.now()), traj:[{x:e.clientX,t:(e.timeStamp||Date.now())}]};
+          t0:(e.timeStamp||Date.now()), traj:[{x:e.clientX,t:(e.timeStamp||Date.now())}],
+          axis:null};
     dragMoved=false;
     slideAnim(false);              // 拖动中去掉过渡，跟手
-    this.style.cursor='grabbing';e.preventDefault();
+    this.classList.add('grabbing');e.preventDefault();
   });
   document.addEventListener('mousemove',function(e){
     if(!drag)return;
@@ -5283,15 +5330,26 @@ body.locked{overflow:hidden!important}
         drag.traj.push({x:e.clientX,t:t});
         while(drag.traj.length>2 && t-drag.traj[0].t>SWIPE_WIN) drag.traj.shift();
       }
-      /* 未放大：图片跟手横向位移。轻阻尼 0.7；拖出超过视口 30% 后边际递减（越拖越沉），
-         避免图能一直拖到屏幕外很远——这也是 B 站的手感。 */
-      var raw=dx*0.7;
-      var soft=window.innerWidth*0.30;
-      if(Math.abs(raw)>soft){
-        var over=(Math.abs(raw)-soft)*0.35;          // 超出部分打折
-        raw=(raw<0?-1:1)*(soft+over);
+      /* v5.13.31：先判主轴——|dy|>|dx| 且纵向够明显 → 进入「上下拖动退出」；否则横向切图。
+         主轴一旦确定就不再改（避免中途漂移导致手感错乱）。 */
+      if(!drag.axis && (Math.abs(dx)>6||Math.abs(dy)>6)){
+        drag.axis = Math.abs(dy)>Math.abs(dx) ? 'y' : 'x';
       }
-      panX=raw;panY=0;applyTransform();
+      if(drag.axis==='y'){
+        // 纵向：图片跟手上下移动（0.9 跟手），遮罩随相对位移渐隐（B 站效果）
+        panY=dy*0.9; panX=dx*0.25;
+        applyTransform();
+        fadeScrimByDrag(Math.abs(dy));
+      }else{
+        /* 横向切图跟手：轻阻尼 0.7；拖出超过视口 30% 后边际递减（越拖越沉）。 */
+        var raw=dx*0.7;
+        var soft=window.innerWidth*0.30;
+        if(Math.abs(raw)>soft){
+          var over=(Math.abs(raw)-soft)*0.35;
+          raw=(raw<0?-1:1)*(soft+over);
+        }
+        panX=raw;panY=0;applyTransform();
+      }
     }else{
       var k=Math.max(0.0001,bigScale-1);
       panNX=drag.nx+dx/k; panNY=drag.ny+dy/k;
@@ -5301,37 +5359,51 @@ body.locked{overflow:hidden!important}
   document.addEventListener('mouseup',function(e){
     if(!drag)return;
     var d=drag;drag=null;
+    lastDragEnd=Date.now();       // v5.13.31：标记拖动结束，供 cover click 判断是否误关
     var img=$('#bigimg');
     if(d.mode==='swipe'){
-      var dx=(e&&e.clientX!=null?e.clientX:d.x)-d.x;
-      /* v5.13.30：改「甩动速度」判定（对齐 B 站）。
-         取最近 SWIPE_WIN 内的轨迹算速度：(松手位移)/(时间)。慢速拖到边缘速度接近 0 → 回弹；
-         快速一甩速度够大 → 切图。位置不再作判据。 */
-      var tEnd=(e&&e.timeStamp)||Date.now();
-      var traj=d.traj||[];
-      var speed=0;
-      if(traj.length>=2){
-        // 找窗口内最早的轨迹点
-        var first=traj[0];
-        for(var ti=0;ti<traj.length;ti++){ if(tEnd-traj[ti].t<=SWIPE_WIN){first=traj[ti];break;} }
-        var dt=Math.max(1,tEnd-first.t);
-        var xEnd=(e&&e.clientX!=null?e.clientX:traj[traj.length-1].x);
-        speed=(xEnd-first.x)/dt;                 // px/ms，正=向右甩，负=向左甩
-      }
-      var fast=Math.abs(speed)>=SWIPE_VEL && Math.abs(dx)>=SWIPE_MIN;
-      if(fast){
-        panX=0;panY=0;panNX=0;panNY=0;
-        // 方向按甩动方向（速度符号），不再按最终位置
-        swipeSwitch(speed<0?1:-1);               // 向左甩→下一张，向右甩→上一张
+      if(d.axis==='y'){
+        /* v5.13.31：纵向拖动松手——过阈值关闭看图（B 站：上下拖出即退出），否则回弹并恢复遮罩。 */
+        var dy=(e&&e.clientY!=null?e.clientY:d.y)-d.y;
+        var th=Math.min(180,window.innerHeight*0.18);   // 纵向触发阈值：视口 18% 或 180px
+        if(Math.abs(dy)>=th){
+          closeBig();                                    // 图片已随拖动移出、遮罩已近透明
+          return;
+        }
+        slideAnim(true);
+        panX=0;panY=0;panNX=0;panNY=0;applyTransform();
+        fadeScrimRestore();
+        setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
       }else{
-        softSnapBack();                          // 速度不够：无论拖多远都柔和回弹
+        var dx=(e&&e.clientX!=null?e.clientX:d.x)-d.x;
+        /* v5.13.30：改「甩动速度」判定（对齐 B 站）。
+           取最近 SWIPE_WIN 内的轨迹算速度：(松手位移)/(时间)。慢速拖到边缘速度接近 0 → 回弹；
+           快速一甩速度够大 → 切图。位置不再作判据。 */
+        var tEnd=(e&&e.timeStamp)||Date.now();
+        var traj=d.traj||[];
+        var speed=0;
+        if(traj.length>=2){
+          // 找窗口内最早的轨迹点
+          var first=traj[0];
+          for(var ti=0;ti<traj.length;ti++){ if(tEnd-traj[ti].t<=SWIPE_WIN){first=traj[ti];break;} }
+          var dt=Math.max(1,tEnd-first.t);
+          var xEnd=(e&&e.clientX!=null?e.clientX:traj[traj.length-1].x);
+          speed=(xEnd-first.x)/dt;                 // px/ms，正=向右甩，负=向左甩
+        }
+        var fast=Math.abs(speed)>=SWIPE_VEL && Math.abs(dx)>=SWIPE_MIN;
+        if(fast){
+          panX=0;panY=0;panNX=0;panNY=0;
+          swipeSwitch(speed<0?1:-1);               // 向左甩→下一张，向右甩→上一张
+        }else{
+          softSnapBack();                          // 速度不够：无论拖多远都柔和回弹
+        }
       }
     }else{
       slideAnim(true);                              // 放大松手：柔和回弹（带过渡）
       clampPan();applyTransform();
       setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
     }
-    if(img)img.style.cursor=zoomed?'grab':'zoom-in';
+    if(img)img.classList.remove('grabbing');
   });
   /* v5.13.21：滚轮行为对齐 B 站——
      Ctrl+滚轮 = 缩放（中心为锚，下限=适应视口，到下限后无效）；
@@ -5345,7 +5417,6 @@ body.locked{overflow:hidden!important}
          deltaMode=1(行) 时 deltaY 很小，乘 16 归一到像素量级。以鼠标位置为缩放锚点。 */
       var dy=e.deltaY*(e.deltaMode===1?16:1);
       setScale(bigScale+(-dy/120)*0.35, e.clientX, e.clientY);
-      $('#bigimg').style.cursor=zoomed?'grab':'zoom-in';
       return;
     }
     // 单纯滚轮：只上下滚动图片（平移），不缩放；未放大时图已适配视口，无可滚动空间
@@ -9797,5 +9868,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.30] 已加载。');
+  console.log('[B站图文聚合器 v5.13.31] 已加载。');
 })();
