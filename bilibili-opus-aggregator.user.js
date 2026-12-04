@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.27
+// @version      5.13.28
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,10 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.28 【属性面板：图片移到左上角+加关闭按钮；视频也支持 Tab 属性】①图片属性面板位置
+//              从左侧垂直居中改为左上角(20,20)、长内容可滚动，标题栏加 × 关闭按钮；②视频查看层同样按 Tab
+//              弹出属性（分辨率/时长/格式/文件大小/序号/卡片名/视频链接），标题栏也有 × 关闭；③.imginfo 样式
+//              改为通用类，图片层 #cover 与视频层 #dlv 共用；④切图/切视频时面板开着自动刷新；关闭对应层自动收起。
 // @changelog    v5.13.27 【看图按 Tab 切换图片属性面板】看图时按 Tab 弹出左侧属性浮层（尺寸/格式/文件大小/
 //              张数/UP主/标题/发布时间/点赞/原图与原图文链接），再按 Tab 收起；面板开着切图自动刷新内容；
 //              HEAD 请求异步取文件大小（跨域失败静默）；评论输入框内 Tab 放行以正常切焦点。
@@ -2016,22 +2020,27 @@ body.locked{overflow:hidden!important}
 #cover .close{position:absolute;top:14px;right:20px;font-size:34px;color:var(--on-scrim);cursor:pointer;z-index:10001;line-height:1;user-select:none}
 #cover .cap{position:absolute;left:0;right:0;bottom:0;padding:10px 20px;background:var(--scrim-cap);color:var(--cap-fg);font-size:12px;text-align:center;z-index:10001;display:none}
 #cover .cap span{color:var(--accent);cursor:pointer}
-/* v5.13.27：看图按 Tab 切换「图片属性信息」浮层。默认隐藏，.show 时从左侧滑入。 */
-#cover .imginfo{position:absolute;left:20px;top:50%;transform:translateY(-50%) translateX(-16px);z-index:10002;
-  min-width:230px;max-width:min(340px,42vw);padding:14px 16px;border-radius:12px;
+/* v5.13.27：看图/看视频按 Tab 切换「属性信息」浮层。默认隐藏，.show 时从左侧滑入。
+   v5.13.28：选择器改为通用 .imginfo（不再限定 #cover），图片层 #cover 与视频层 #dlv 共用一套样式。 */
+.imginfo{position:absolute;left:20px;top:20px;transform:translateX(-16px);z-index:10002;
+  min-width:230px;max-width:min(340px,42vw);max-height:calc(100vh - 40px);overflow:auto;padding:14px 16px;border-radius:12px;
   background:var(--scrim-strong);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
   border:1px solid var(--hairline);color:var(--on-scrim);font-size:12px;line-height:1.75;
   opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
-#cover .imginfo.show{opacity:1;pointer-events:auto;transform:translateY(-50%) translateX(0)}
-#cover .imginfo h4{margin:0 0 10px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--on-scrim);
+.imginfo.show{opacity:1;pointer-events:auto;transform:translateX(0)}
+.imginfo h4{margin:0 0 10px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--on-scrim);
   display:flex;align-items:center;gap:6px}
-#cover .imginfo h4::before{content:'';width:3px;height:12px;border-radius:2px;background:var(--accent)}
-#cover .imginfo .ir{display:flex;gap:10px;align-items:baseline}
-#cover .imginfo .ik{flex:none;width:52px;color:var(--on-scrim-soft);font-size:11px}
-#cover .imginfo .iv{flex:1;color:var(--on-scrim);word-break:break-all;font-size:11.5px}
-#cover .imginfo .iv a{color:var(--accent);text-decoration:none}
-#cover .imginfo .iv a:hover{text-decoration:underline}
-#cover .imginfo .ihint{margin-top:10px;padding-top:8px;border-top:1px solid var(--hairline-faint);
+.imginfo h4::before{content:'';width:3px;height:12px;border-radius:2px;background:var(--accent)}
+.imginfo .ix{margin-left:auto;flex:none;width:20px;height:20px;display:grid;place-items:center;
+  border-radius:6px;color:var(--on-scrim-soft);font-size:16px;line-height:1;cursor:pointer;user-select:none;
+  transition:background .15s ease,color .15s ease}
+.imginfo .ix:hover{background:var(--fill-soft);color:var(--on-scrim)}
+.imginfo .ir{display:flex;gap:10px;align-items:baseline}
+.imginfo .ik{flex:none;width:52px;color:var(--on-scrim-soft);font-size:11px}
+.imginfo .iv{flex:1;color:var(--on-scrim);word-break:break-all;font-size:11.5px}
+.imginfo .iv a{color:var(--accent);text-decoration:none}
+.imginfo .iv a:hover{text-decoration:underline}
+.imginfo .ihint{margin-top:10px;padding-top:8px;border-top:1px solid var(--hairline-faint);
   font-size:10.5px;color:var(--on-scrim-soft);text-align:center}
 .ft .act{cursor:pointer;user-select:none}
 .ft .act{display:inline-flex;align-items:center;gap:3px}
@@ -2346,7 +2355,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.27</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.28</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2594,6 +2603,7 @@ body.locked{overflow:hidden!important}
     <span class="dlvclose" id="dlvclose" title="关闭（Esc）">×</span>
     <div class="dlvstage" id="dlvstage"></div>
     <div class="dlvcap" id="dlvcap"></div>
+    <div class="imginfo" id="vidinfo"></div>
   </div>
   <!-- v5.8.0 下载方式菜单 -->
   <div id="dlmenu"></div>
@@ -5186,9 +5196,12 @@ body.locked{overflow:hidden!important}
     if(o.like!=null) rows.push(['点赞', esc(String(o.like))]);
     rows.push(['原图', '<a href="'+esc(o.u)+'" target="_blank" rel="noopener">新标签打开 ↗</a>']);
     if(o.url) rows.push(['原图文', '<a href="'+esc(o.url)+'" target="_blank" rel="noopener">打开 ↗</a>']);
-    box.innerHTML='<h4>图片属性</h4>'+rows.map(function(r){
+    box.innerHTML='<h4>图片属性<span class="ix" id="imginfoClose" title="收起">×</span></h4>'+rows.map(function(r){
       return '<div class="ir"><span class="ik">'+r[0]+'</span><span class="iv">'+r[1]+'</span></div>';
     }).join('')+'<div class="ihint">再按 Tab 收起</div>';
+    // v5.13.28：面板自带关闭按钮（标题栏 ×），点它收起面板
+    var ix=$('#imginfoClose');
+    if(ix)ix.onclick=function(e){e.stopPropagation();imgInfoHide();};
     // 异步填大小
     queryImgSize(o.u,function(bytes){
       var el=$('#imginfoSize');
@@ -6636,6 +6649,7 @@ body.locked{overflow:hidden!important}
   function dlcViewerClose(){
     var box=$('#dlv');
     if(box){box.classList.remove('show');}
+    vidInfoHide();                 // v5.13.28：关闭视频层时收起属性面板
     var stage=$('#dlvstage');
     if(stage)stage.innerHTML='';   // 关键：清掉 <video>，停流、释放解码器
     /* v5.13.19：#dlvprev/#dlvnext 已从 DOM 删除，这里不再需要复位它们的显隐 */
@@ -6889,6 +6903,58 @@ body.locked{overflow:hidden!important}
     if(capEl)capEl.innerHTML='<b>'+esc(o.name||'')+'</b>'+
       (navable?('<span class="dlvpos">视频 '+(DLV_VIDX+1)+' / '+list.length+'</span>'):"")+
       '<span class="dlvhint">点画面播放/暂停 · 点画面外退出 · ←→ 切换视频</span>';
+    if(vidInfoOpen)renderVidInfo();   // v5.13.28：切视频时若属性面板开着，同步刷新
+  }
+  /* ===== v5.13.28：视频也是「按 Tab 切换属性面板」（与图片同款，复用 .imginfo 样式） ===== */
+  var vidInfoOpen=false;
+  function fmtDur(sec){
+    sec=Math.floor(sec||0);
+    if(!isFinite(sec)||sec<=0)return '';
+    var h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60), s=sec%60;
+    var mm=(m<10?'0':'')+m, ss=(s<10?'0':'')+s;
+    return (h>0?(h+':'):'')+mm+':'+ss;
+  }
+  function vidExt(u){
+    var m=String(u||'').split(/[?#]/)[0].match(/\.([a-zA-Z0-9]+)$/);
+    if(!m)return 'MP4';
+    return m[1].toUpperCase();
+  }
+  function renderVidInfo(){
+    var box=$('#vidinfo');if(!box)return;
+    var list=dlcVideoList();
+    var o=list[DLV_VIDX]||list[0];
+    if(!o){box.innerHTML='';return;}
+    var v=$('#dlvvideo');
+    var vw=v?v.videoWidth:0, vh=v?v.videoHeight:0;
+    var dur=v?fmtDur(v.duration):'';
+    var rows=[];
+    if(vw&&vh) rows.push(['分辨率', vw+' × '+vh+' px']);
+    if(dur) rows.push(['时长', dur]);
+    var ext=vidExt(o.vid); if(ext) rows.push(['格式', ext]);
+    rows.push(['大小', '<span id="vidinfoSize">查询中…</span>']);
+    if(list.length>1) rows.push(['序号', '视频 '+(DLV_VIDX+1)+' / '+list.length]);
+    if(o.name) rows.push(['卡片', esc(o.name)]);
+    if(o.vid) rows.push(['视频', '<a href="'+esc(o.vid)+'" target="_blank" rel="noopener">新标签打开 ↗</a>']);
+    box.innerHTML='<h4>视频属性<span class="ix" id="vidinfoClose" title="收起">×</span></h4>'+rows.map(function(r){
+      return '<div class="ir"><span class="ik">'+r[0]+'</span><span class="iv">'+r[1]+'</span></div>';
+    }).join('')+'<div class="ihint">再按 Tab 收起</div>';
+    var ix=$('#vidinfoClose');
+    if(ix)ix.onclick=function(e){e.stopPropagation();vidInfoHide();};
+    queryImgSize(o.vid,function(bytes){
+      var el=$('#vidinfoSize');
+      if(el&&bytes)el.textContent=fmtBytes(bytes);
+      else if(el)el.textContent='未知';
+    });
+  }
+  function toggleVidInfo(){
+    var box=$('#vidinfo');if(!box)return;
+    vidInfoOpen=!vidInfoOpen;
+    if(vidInfoOpen){renderVidInfo();box.classList.add('show');}
+    else{box.classList.remove('show');}
+  }
+  function vidInfoHide(){
+    vidInfoOpen=false;
+    var box=$('#vidinfo');if(box)box.classList.remove('show');
   }
   function dlcDownload(url,name){
     /* blob 页无法可靠 <a download> 跨域资源：交给外层用 fetch→blob→下载 */
@@ -7163,6 +7229,14 @@ body.locked{overflow:hidden!important}
     document.addEventListener('webkitfullscreenchange',dlcTakeOverFs);
     document.addEventListener('keydown',function(e){
       var box=$("#dlv"); if(!box||!box.classList.contains("show"))return;
+      /* v5.13.28：Tab 切换「视频属性」面板（与图片看图同款）。全屏时 video 控制条自己用 Tab，
+         所以只在非全屏拦截；输入框内也放行。 */
+      if(e.key==="Tab"){
+        var tag=(e.target&&e.target.tagName)||'';
+        if(tag==="INPUT"||tag==="TEXTAREA")return;
+        if(dlcFsEl())return;                 // 全屏里交给 video 原生 Tab 行为
+        e.preventDefault();toggleVidInfo();return;
+      }
       /* 视频模式：←/→（与图标一致）以及 ↑/↓ 都切视频；Esc 先退出全屏，再退出查看层 */
       if(e.key==="Escape"){
         if(dlcFsEl()){ e.preventDefault(); dlcExitFs(); return; }
@@ -9668,5 +9742,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.27] 已加载。');
+  console.log('[B站图文聚合器 v5.13.28] 已加载。');
 })();
