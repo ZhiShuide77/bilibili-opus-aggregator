@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.26
+// @version      5.13.27
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,9 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.27 【看图按 Tab 切换图片属性面板】看图时按 Tab 弹出左侧属性浮层（尺寸/格式/文件大小/
+//              张数/UP主/标题/发布时间/点赞/原图与原图文链接），再按 Tab 收起；面板开着切图自动刷新内容；
+//              HEAD 请求异步取文件大小（跨域失败静默）；评论输入框内 Tab 放行以正常切焦点。
 // @changelog    v5.13.26 【修正点击放大=原图1:1；撤销 5.13.25 错误基准】用户澄清：默认看图两边都是整图，
 //              差别在「点击放大之后」——B站点一下放大到原图1:1像素(大图只见局部)，我们却只放大到整图铺满视口。
 //              ①撤销 v5.13.25 全部错误改动(默认基准改cover铺满/遮罩92%/1-N计数/底部圆点/平移模型重构)，默认恢复 contain 整图；
@@ -2013,6 +2016,23 @@ body.locked{overflow:hidden!important}
 #cover .close{position:absolute;top:14px;right:20px;font-size:34px;color:var(--on-scrim);cursor:pointer;z-index:10001;line-height:1;user-select:none}
 #cover .cap{position:absolute;left:0;right:0;bottom:0;padding:10px 20px;background:var(--scrim-cap);color:var(--cap-fg);font-size:12px;text-align:center;z-index:10001;display:none}
 #cover .cap span{color:var(--accent);cursor:pointer}
+/* v5.13.27：看图按 Tab 切换「图片属性信息」浮层。默认隐藏，.show 时从左侧滑入。 */
+#cover .imginfo{position:absolute;left:20px;top:50%;transform:translateY(-50%) translateX(-16px);z-index:10002;
+  min-width:230px;max-width:min(340px,42vw);padding:14px 16px;border-radius:12px;
+  background:var(--scrim-strong);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border:1px solid var(--hairline);color:var(--on-scrim);font-size:12px;line-height:1.75;
+  opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
+#cover .imginfo.show{opacity:1;pointer-events:auto;transform:translateY(-50%) translateX(0)}
+#cover .imginfo h4{margin:0 0 10px;font-size:12px;font-weight:600;letter-spacing:.03em;color:var(--on-scrim);
+  display:flex;align-items:center;gap:6px}
+#cover .imginfo h4::before{content:'';width:3px;height:12px;border-radius:2px;background:var(--accent)}
+#cover .imginfo .ir{display:flex;gap:10px;align-items:baseline}
+#cover .imginfo .ik{flex:none;width:52px;color:var(--on-scrim-soft);font-size:11px}
+#cover .imginfo .iv{flex:1;color:var(--on-scrim);word-break:break-all;font-size:11.5px}
+#cover .imginfo .iv a{color:var(--accent);text-decoration:none}
+#cover .imginfo .iv a:hover{text-decoration:underline}
+#cover .imginfo .ihint{margin-top:10px;padding-top:8px;border-top:1px solid var(--hairline-faint);
+  font-size:10.5px;color:var(--on-scrim-soft);text-align:center}
 .ft .act{cursor:pointer;user-select:none}
 .ft .act{display:inline-flex;align-items:center;gap:3px}
 .ft .act svg{display:inline-block;vertical-align:-2px;color:var(--mut)}
@@ -2326,7 +2346,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.26</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.27</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -2584,7 +2604,7 @@ body.locked{overflow:hidden!important}
     <path d="M3 5.5h14M3 10h14M3 14.5h14"/><circle cx="7" cy="5.5" r="1.9" fill="var(--bg)"/><circle cx="13" cy="10" r="1.9" fill="var(--bg)"/><circle cx="6" cy="14.5" r="1.9" fill="var(--bg)"/>
   </svg>
 </button>
-<div id="cover"><button class="nav" id="prev">‹</button><button class="nav" id="next">›</button><span class="close" id="bigclose">×</span><img id="bigimg"><div class="cap" id="cap"></div></div>
+<div id="cover"><button class="nav" id="prev">‹</button><button class="nav" id="next">›</button><span class="close" id="bigclose">×</span><img id="bigimg"><div class="cap" id="cap"></div><div class="imginfo" id="imginfo"></div></div>
 <div id="cmtbox"><div class="ch"><b>评论</b><span id="cmtclose">×</span></div><div id="cmtlist"></div><div class="cf"><input id="cmtinput" placeholder="发一条友善的评论…"><button id="cmtsend">发送</button></div></div>
 <script>
 (function(){
@@ -5107,6 +5127,7 @@ body.locked{overflow:hidden!important}
       void bi.offsetWidth;             // 强制 reflow，确保下面的 offsetWidth 是新的
       placeImage();
       bi.style.visibility='';
+      if(imgInfoOpen)renderImgInfo();  // v5.13.27：切图时若属性面板开着，同步刷新内容
     };
     bi.onload=apply;
     bi.src=o.u;
@@ -5121,7 +5142,70 @@ body.locked{overflow:hidden!important}
        下次打开第一帧会是一片空白（图藏着不出来）。 */
     var bi=$('#bigimg');
     if(bi){ bi.style.visibility=''; bi.style.left=''; bi.style.top=''; }
+    imgInfoHide();     // v5.13.27：关闭看图时收起属性面板
     BIG_SRC=null;   // v5.7.1：退出时还原数据源，别让图文页误用收藏集的图集
+  }
+  /* ===== v5.13.27：看图「图片属性信息」面板，Tab 键切换显示/收起 ===== */
+  var imgInfoOpen=false, imgSizeCache={};   // imgSizeCache: url -> 已查询到的字节数
+  function fmtBytes(n){
+    if(!n&&n!==0)return '';
+    if(n<1024)return n+' B';
+    if(n<1024*1024)return (n/1024).toFixed(1)+' KB';
+    return (n/1024/1024).toFixed(2)+' MB';
+  }
+  function imgExt(u){
+    var m=String(u||'').split(/[?#]/)[0].match(/\.([a-zA-Z0-9]+)$/);
+    if(!m)return '';
+    var e=m[1].toLowerCase();
+    return e==='jpeg'?'JPG':e.toUpperCase();
+  }
+  /* 异步查询图片字节数（HEAD content-length）。跨域失败就静默放弃，不阻塞面板。 */
+  function queryImgSize(url,cb){
+    if(imgSizeCache[url]!=null){cb(imgSizeCache[url]);return;}
+    try{
+      fetch(url,{method:'HEAD',mode:'cors'}).then(function(r){
+        var len=r.headers.get('content-length');
+        if(len){imgSizeCache[url]=+len;cb(+len);}
+      }).catch(function(){});
+    }catch(e){}
+  }
+  function renderImgInfo(){
+    var box=$('#imginfo');if(!box)return;
+    var o=bigList()[bigIdx];if(!o){box.innerHTML='';return;}
+    var bi=$('#bigimg');
+    var nw=bi?bi.naturalWidth:0, nh=bi?bi.naturalHeight:0;
+    var rows=[];
+    if(nw&&nh) rows.push(['尺寸', nw+' × '+nh+' px']);
+    var ext=imgExt(o.u);
+    if(ext) rows.push(['格式', ext]);
+    rows.push(['大小', '<span id="imginfoSize">查询中…</span>']);
+    if(o.total>1) rows.push(['张数', '第 '+(o.idx+1)+' / '+o.total+' 张']);
+    if(o.name) rows.push(['UP 主', esc(o.name)]);
+    if(o.title) rows.push(['标题', esc(o.title)]);
+    if(o.pub) rows.push(['发布', esc(o.pub)]);
+    if(o.like!=null) rows.push(['点赞', esc(String(o.like))]);
+    rows.push(['原图', '<a href="'+esc(o.u)+'" target="_blank" rel="noopener">新标签打开 ↗</a>']);
+    if(o.url) rows.push(['原图文', '<a href="'+esc(o.url)+'" target="_blank" rel="noopener">打开 ↗</a>']);
+    box.innerHTML='<h4>图片属性</h4>'+rows.map(function(r){
+      return '<div class="ir"><span class="ik">'+r[0]+'</span><span class="iv">'+r[1]+'</span></div>';
+    }).join('')+'<div class="ihint">再按 Tab 收起</div>';
+    // 异步填大小
+    queryImgSize(o.u,function(bytes){
+      var el=$('#imginfoSize');
+      if(el&&bytes)el.textContent=fmtBytes(bytes);
+      else if(el)el.textContent='未知';
+    });
+  }
+  function toggleImgInfo(){
+    if(bigIdx<0)return;
+    var box=$('#imginfo');if(!box)return;
+    imgInfoOpen=!imgInfoOpen;
+    if(imgInfoOpen){renderImgInfo();box.classList.add('show');}
+    else{box.classList.remove('show');}
+  }
+  function imgInfoHide(){
+    imgInfoOpen=false;
+    var box=$('#imginfo');if(box)box.classList.remove('show');
   }
   function stepBig(d){
     if(bigIdx<0)return;
@@ -5212,6 +5296,12 @@ body.locked{overflow:hidden!important}
   window.addEventListener('resize',function(){if(bigIdx>=0){baseFit();placeImage();}});
   document.addEventListener('keydown',function(e){
     if(bigIdx<0)return;
+    /* v5.13.27：Tab 切换「图片属性」面板。输入框（评论）里放行 Tab 以正常切焦点。 */
+    if(e.key==='Tab'){
+      var tag=(e.target&&e.target.tagName)||'';
+      if(tag==='INPUT'||tag==='TEXTAREA')return;
+      e.preventDefault();toggleImgInfo();return;
+    }
     if(e.key==='Escape')closeBig();
     if(e.key==='ArrowLeft')stepBig(-1);
     if(e.key==='ArrowRight')stepBig(1);
@@ -9578,5 +9668,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.26] 已加载。');
+  console.log('[B站图文聚合器 v5.13.27] 已加载。');
 })();
