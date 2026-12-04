@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.33
+// @version      5.13.34
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,10 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.34 【光标描边问题收尾】①去掉 grabbing 光标——它是实心拳头几乎无描边，拖动时看着像"描边丢了"；
+//              全程只用 grab(张开手，黑描边清晰)，视觉一致；②补 blur/mouseleave 兜底 abortDrag()：
+//              按住拖动时把鼠标甩出窗口外再松手，mouseup 不触发会导致 .grabbing 残留+遮罩卡半透明，
+//              现在窗口失焦/指针离开文档时统一收尾。
 // @changelog    v5.13.33 【修遮罩「稍微一拖就全透明」的真根因】旧 baseScrimA 从 CSS 变量 --viewer-scrim 正则解析，
 //              解析失败恒返回兜底 0.2——用户把遮罩调深(如90%)后一拖动就被内联 rgba(0,0,0,0.2) 覆盖，
 //              视觉上稍微一拖就全亮。改为直接取 cfg.imgScrim(与 applyScrim 同源)。同时确认光标已是系统默认
@@ -2028,10 +2032,10 @@ html[data-card-style="compact"] .card .ft{margin-top:6px;padding-top:6px;border-
 body.locked{overflow:hidden!important}
 #cover{position:fixed;inset:0;background:var(--viewer-scrim);z-index:9999;display:none}
 #cover.show{display:block}
-/* v5.13.32：光标回归系统默认 grab/grabbing（自造 SVG 太大太黑，反而更糟）。
-   系统默认手型自带描边阴影，各系统都能看清。 */
+/* v5.13.34：只用系统 grab（张开手，有清晰黑色描边）。
+   不再切到 grabbing——它是实心拳头、几乎没描边，拖动时看着像"描边丢了"。
+   保持同一个光标，视觉全程一致。 */
 #bigimg{position:absolute;left:0;top:0;user-select:none;transform-origin:center center;cursor:grab}
-#bigimg.grabbing{cursor:grabbing}
 #cover .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;background:var(--nav-soft);color:var(--on-scrim);font-size:30px;line-height:1;display:grid;place-items:center;cursor:pointer;z-index:10001;border:none;user-select:none;padding:0}
 #cover .nav:hover{background:var(--nav-hover)}
 #cover .nav:active{background:var(--nav-active)}
@@ -2374,7 +2378,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.33</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.34</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5443,6 +5447,30 @@ body.locked{overflow:hidden!important}
     }
     if(img)img.classList.remove('grabbing');
   });
+  /* v5.13.34：兜底清理拖动状态。
+     问题：mouseup 只绑在 document 上，若按住拖动时把鼠标甩出窗口外再松手，
+     mouseup 不触发 → drag 变量残留、.grabbing 类残留（光标卡成"拳头/没描边"）、
+     遮罩停在半透明。这里在窗口失焦 / 指针离开文档时统一收尾。 */
+  function abortDrag(){
+    var img=$('#bigimg');
+    if(img)img.classList.remove('grabbing');
+    if(!drag)return;
+    lastDragEnd=Date.now();     // 让 cover 的 click 知道"刚拖动过"，别误关
+    var d=drag; drag=null;
+    if(d.mode==='swipe'){
+      if(d.axis==='y'){
+        panX=0;panY=0;panNX=0;panNY=0;applyTransform();
+        fadeScrimRestore();
+      }else{
+        softSnapBack();
+      }
+    }else{
+      slideAnim(true);clampPan();applyTransform();
+      setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
+    }
+  }
+  window.addEventListener('blur',abortDrag);
+  document.addEventListener('mouseleave',abortDrag);
   /* v5.13.21：滚轮行为对齐 B 站——
      Ctrl+滚轮 = 缩放（中心为锚，下限=适应视口，到下限后无效）；
      单纯滚轮 = 上下滚动/平移图片，绝不缩放。 */
@@ -9906,5 +9934,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.33] 已加载。');
+  console.log('[B站图文聚合器 v5.13.34] 已加载。');
 })();

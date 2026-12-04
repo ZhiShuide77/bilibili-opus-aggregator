@@ -14,6 +14,7 @@
 
 | 版本 | 一句话 |
 |---|---|
+| v5.13.34 | 【光标描边问题收尾】①去掉 grabbing 光标——它是实心拳头几乎无描边，拖动时看着像"描边丢了"；全程只用 grab(张开手，黑描边清晰)，视觉一致；②补 blur/mouseleave 兜底 abortDrag()：按住拖动时把鼠标甩出窗口外再松手，mouseup 不触发会导致 .grabbing 残留+遮罩卡半透明，现在窗口失焦/指针离开文档时统一收尾 |
 | v5.13.33 | 【修遮罩「稍微一拖就全透明」的真根因】旧 baseScrimA 从 CSS 变量 --viewer-scrim 正则解析，解析失败恒返回兜底 0.2——用户把遮罩调深(如90%)后一拖动就被内联 rgba(0,0,0,0.2) 覆盖，视觉上稍微一拖就全亮。改为直接取 cfg.imgScrim(与 applyScrim 同源)。同时确认光标已是系统默认 grab/grabbing（v5.13.32 已删自造 SVG，无残留、无内联覆盖） |
 | v5.13.32 | 【修 v5.13.31 三处体验】①光标回归系统默认 grab/grabbing（自造 SVG 太大太黑，反而难用）；②修「遮罩断崖式全透明」——超阈值原本直接 closeBig()瞬间 display:none，改为 200ms 淡出动画后再关闭；渐变加 smoothstep 缓动+图片同步淡出，到 2 倍阈值才全透明，全程平滑；③纵向关闭阈值 18%→25% |
 | v5.13.31 | 【看图三处体验修复】①光标改自定义 SVG 白填充黑描边手型（系统纯白小手在浅色图上几乎看不见）；②修「拖动松手在图片外会误关看图」——mouseup 后浏览器补发 click 命中 #cover 触发关闭，用 lastDragEnd 拦住 300ms；③新增上下拖动退出：纵向拖动图片跟手移动、遮罩随距离渐隐(对齐 B 站)，过阈值(视口18%或180px)松手关闭，否则回弹恢复 |
@@ -126,6 +127,18 @@
 ---
 
 ## 详细记录
+
+### v5.13.34
+
+【光标描边问题收尾：去掉 grabbing + 补失焦兜底】
+
+排查结论：`grab`(张开手)有清晰黑描边，`grabbing`(握拳)是实心几乎无描边——"有时候有描边有时候没有"就是按住与否切换了这两个光标。另外 mouseup 只绑 document，按住拖动甩出窗口外松手时 mouseup 不触发，`.grabbing` 会残留。
+
+**改动**：
+1. 删除 `#bigimg.grabbing{cursor:grabbing}` 规则，全程只用 `grab`，拖动中不再换光标，描边始终一致。
+2. 新增 `abortDrag()`：清 `.grabbing`、结束 drag 状态（swipe 横回弹/纵恢复遮罩、pan 夹紧回弹），并写 `lastDragEnd` 防误关；绑到 `window.blur` 与 `document.mouseleave`。
+
+**验证**：CDP——按住拖动中 computed cursor 仍为 `grab`（cls 有 grabbing 但无对应规则）；`blur()` 后 cls 清空、dragAlive=false、遮罩恢复 0.5；正常 mouseup 不受影响；纵向拖动遮罩 0.5→0.482→0.435→0.365→0.263 平滑。双层语法通过。
 
 ### v5.13.33
 
