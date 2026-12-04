@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.28
+// @version      5.13.29
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,9 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.29 【属性面板两处修复】①视频「新标签打开」直链会被浏览器当下载（且 B站 CDN 带防盗链），
+//              改为「复制直链」，点击复制视频 URL；②文件大小一直卡「查询中」——旧 queryImgSize 在 fetch 失败/
+//              无 content-length 时 catch 为空、永不回调；改为加 6s 超时且成败必回调，跨域读不到显示「未知（跨域无法读取）」。
 // @changelog    v5.13.28 【属性面板：图片移到左上角+加关闭按钮；视频也支持 Tab 属性】①图片属性面板位置
 //              从左侧垂直居中改为左上角(20,20)、长内容可滚动，标题栏加 × 关闭按钮；②视频查看层同样按 Tab
 //              弹出属性（分辨率/时长/格式/文件大小/序号/卡片名/视频链接），标题栏也有 × 关闭；③.imginfo 样式
@@ -2355,7 +2358,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.28</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.29</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5170,14 +5173,24 @@ body.locked{overflow:hidden!important}
     return e==='jpeg'?'JPG':e.toUpperCase();
   }
   /* 异步查询图片字节数（HEAD content-length）。跨域失败就静默放弃，不阻塞面板。 */
+  /* v5.13.29：加超时 + 失败必回调。
+     旧版 fetch HEAD 失败/无 content-length 时 catch 是空的、**永不回调** → UI 卡在"查询中…"。
+     B站图片/视频都在跨域 CDN 上，HEAD 常被 CORS 拦或拿不到 content-length，
+     所以这里保证无论成败都在 cb 里回一个值（0 = 未知），并加 6s 超时兜底。 */
   function queryImgSize(url,cb){
-    if(imgSizeCache[url]!=null){cb(imgSizeCache[url]);return;}
+    var done=false;
+    function fin(v){ if(done)return; done=true; cb(v||0); }
+    if(!url){fin(0);return;}
+    if(imgSizeCache[url]!=null){fin(imgSizeCache[url]);return;}
+    var timer=setTimeout(function(){fin(imgSizeCache[url]||0);},6000);
     try{
       fetch(url,{method:'HEAD',mode:'cors'}).then(function(r){
+        clearTimeout(timer);
         var len=r.headers.get('content-length');
-        if(len){imgSizeCache[url]=+len;cb(+len);}
-      }).catch(function(){});
-    }catch(e){}
+        if(len){imgSizeCache[url]=+len;fin(+len);}
+        else fin(0);
+      }).catch(function(){ clearTimeout(timer); fin(0); });
+    }catch(e){ clearTimeout(timer); fin(0); }
   }
   function renderImgInfo(){
     var box=$('#imginfo');if(!box)return;
@@ -6934,16 +6947,20 @@ body.locked{overflow:hidden!important}
     rows.push(['大小', '<span id="vidinfoSize">查询中…</span>']);
     if(list.length>1) rows.push(['序号', '视频 '+(DLV_VIDX+1)+' / '+list.length]);
     if(o.name) rows.push(['卡片', esc(o.name)]);
-    if(o.vid) rows.push(['视频', '<a href="'+esc(o.vid)+'" target="_blank" rel="noopener">新标签打开 ↗</a>']);
+    if(o.vid) rows.push(['视频', '<span class="ivlink" id="vidinfoCopy" style="color:var(--accent);cursor:pointer">复制直链 ⧉</span>']);
     box.innerHTML='<h4>视频属性<span class="ix" id="vidinfoClose" title="收起">×</span></h4>'+rows.map(function(r){
       return '<div class="ir"><span class="ik">'+r[0]+'</span><span class="iv">'+r[1]+'</span></div>';
     }).join('')+'<div class="ihint">再按 Tab 收起</div>';
     var ix=$('#vidinfoClose');
     if(ix)ix.onclick=function(e){e.stopPropagation();vidInfoHide();};
+    /* v5.13.29：视频直链「新标签打开」会被浏览器当下载（且 B站 CDN 带防盗链），
+       改成复制直链。点完不关闭面板。 */
+    var cp=$('#vidinfoCopy');
+    if(cp)cp.onclick=function(e){e.stopPropagation();copyText(o.vid,'视频直链已复制');};
     queryImgSize(o.vid,function(bytes){
       var el=$('#vidinfoSize');
       if(el&&bytes)el.textContent=fmtBytes(bytes);
-      else if(el)el.textContent='未知';
+      else if(el)el.textContent='未知（跨域无法读取）';
     });
   }
   function toggleVidInfo(){
@@ -9742,5 +9759,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.28] 已加载。');
+  console.log('[B站图文聚合器 v5.13.29] 已加载。');
 })();
