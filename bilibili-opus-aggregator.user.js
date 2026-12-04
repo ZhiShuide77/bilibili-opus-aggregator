@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.20
+// @version      5.13.26
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,33 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.26 【修正点击放大=原图1:1；撤销 5.13.25 错误基准】用户澄清：默认看图两边都是整图，
+//              差别在「点击放大之后」——B站点一下放大到原图1:1像素(大图只见局部)，我们却只放大到整图铺满视口。
+//              ①撤销 v5.13.25 全部错误改动(默认基准改cover铺满/遮罩92%/1-N计数/底部圆点/平移模型重构)，默认恢复 contain 整图；
+//              ②toggleZoom 放大目标改为 naturalWidth/offsetWidth(原图1:1)，删掉「填满视口」分支——大图放大后显示局部细节，对齐 B 站。
+//              CDP 实测：默认882x588整图contain、点击放大2.177倍=原图1920/882、放大后1920>视口1174为局部大图、再点还原。
+// @changelog    v5.13.24 【缩放手感对齐 B 站：鼠标为锚 + 线性增量】用户指出放大"舒服"的关键是
+//              ①缩放以鼠标指针为锚（指哪放哪）、②放大因素不同。查 B 站看图技术文章确认：主流用
+//              scale += delta*k 线性增量（按滚动距离），非固定倍率相乘。改动：setScale(s,ax,ay) 增加
+//              鼠标锚点补偿 pan_new=d-(d-pan_old)*(s_new/s_old)，保证鼠标指的图像内容缩放后仍在鼠标处；
+//              Ctrl+滚轮从 scale*1.12 改为 scale+=(-deltaY/120)*0.35（deltaMode=1 时×16归一），触控板高频
+//              小步自然累积。保留下限=适应视口/到下限无效/边界余量/橡皮筋/滑动切图全部约束。
+// @changelog    v5.13.23 【未放大左右滑动切图，对齐 B 站手势】用户反馈橡皮筋生硬：B 站图文未放大时可
+//              拖动图片，拖够距离就朝方向切上一/下一张，图从边缘快速滑出。新增：未放大拖动跟手(阻尼0.7)，
+//              松手超阈值(视口18%)→180ms 滑出切图，未过→柔和回弹；放大拖动仍是平移+橡皮筋，但松手回弹加了
+//              transform 过渡不再瞬跳。放大/未放大两条路径由 mousedown 时 zoomed 状态分流。
+// @changelog    v5.13.22 【看图三处修正】①去掉看图时底部整行图注（昵称/第几张/打开原图文），
+//              #cover .cap display:none + 不再生成内容/绑定跳转。②单纯滚轮方向调反：向下滚图片内容上移看下方。
+//              ③拖动边界留 24px 余量不贴死；拖动中橡皮筋(抓着可拖出边界、阻尼0.35)，松手 clampPan 回弹到合法位置。
+//              顺带修 openBig/closeBig 漏重置 panNX/panNY（切图后残留致下次缩放错位）。
+// @changelog    v5.13.21 【看图交互对齐 B 站原生】用户逐条列了 B 站看图、我们看图的差异，要求以 B 站为准：
+//              ①缩放触发：改为「Ctrl+滚轮」才缩放；单纯滚轮只上下滚动/平移图片，不再缩放。
+//              ②缩放下限：不能缩到比「打开时的适应视口尺寸」更小——bigScale 下限从 0.2 改成 1，
+//              到下限后滚轮无效（图不会再往小走）。
+//              ③缩放锚点：以图片中心为锚（transform-origin:center），缩小时图逐渐向视口中心靠拢；
+//              平移量归一化 pan=panN*(scale-1)，scale=1 时 pan 必为 0，天然回中。
+//              ④拖动边界：clampPan 保证图片边缘不缩进视口内，修「缩小后图偏离特别严重」——
+//              旧代码 pan 与 scale 无关，缩到 0.2 后 pan 原值不变=>图偏到天边。
 // @changelog    v5.13.20 【画面上方的 ×/⛶/序号改为只在全屏显示，去掉重复】
 //              用户反馈「按键重复」：正常观看视频时，画面上方浮着「视频 N/M」
 //              序号、全屏 ⛶、退出 × 这一组，而画面下方的说明栏（#dlvcap：
@@ -1984,7 +2011,7 @@ body.locked{overflow:hidden!important}
 #cover .nav:active{background:var(--nav-active)}
 #prev{left:16px}#next{right:16px}
 #cover .close{position:absolute;top:14px;right:20px;font-size:34px;color:var(--on-scrim);cursor:pointer;z-index:10001;line-height:1;user-select:none}
-#cover .cap{position:absolute;left:0;right:0;bottom:0;padding:10px 20px;background:var(--scrim-cap);color:var(--cap-fg);font-size:12px;text-align:center;z-index:10001}
+#cover .cap{position:absolute;left:0;right:0;bottom:0;padding:10px 20px;background:var(--scrim-cap);color:var(--cap-fg);font-size:12px;text-align:center;z-index:10001;display:none}
 #cover .cap span{color:var(--accent);cursor:pointer}
 .ft .act{cursor:pointer;user-select:none}
 .ft .act{display:inline-flex;align-items:center;gap:3px}
@@ -2299,7 +2326,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.20</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.26</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -4871,8 +4898,15 @@ body.locked{overflow:hidden!important}
         '<div><div class="cn">'+esc(c.name)+'</div><div class="ct">'+esc(c.text)+'</div></div></div>';
     }).join('');
   }
-  // B站风格：缩略图→适应视口；点图片→放大到原图尺寸；再点→还原；点遮罩→关闭
-  var zoomed=false, panX=0, panY=0, drag=null;
+  /* ===== v5.13.21：看图交互对齐 B 站原生 =====
+     B 站行为（用户实测）：①Ctrl+滚轮才缩放，单纯滚轮只上下滚动；②不能缩到比打开时的
+     「适应视口尺寸」更小，到下限后滚轮无效；③缩小时图逐渐向中心靠拢；④拖动有边界。
+     旧实现：滚轮直接缩放、下限 0.2、panX/panY 与 scale 无关——缩到 0.2 后 pan 原值不变，
+     图就偏到天边。现在把平移改成「归一化」：panX = panNX*(bigScale-1)，scale=1 时 pan 必为 0，
+     缩放时平移同比例收回，天然向中心靠拢；再配 clampPan 边界。 */
+  // B站风格：缩略图→适应视口；点图片→放大；再点→还原；点遮罩→关闭
+  var zoomed=false, panX=0, panY=0, panNX=0, panNY=0, drag=null;
+  var BIG_MIN=1, BIG_MAX=8;   // 下限=适应视口(不许更小，对齐B站)；上限8
   function baseFit(){
     var img=$('#bigimg');
     if(!img.naturalWidth)return;
@@ -4892,18 +4926,112 @@ body.locked{overflow:hidden!important}
     img.style.top=Math.round((ch-img.offsetHeight)/2)+'px';
     applyTransform();
   }
-  function resetZoom(){zoomed=false;bigScale=1;panX=0;panY=0;baseFit();placeImage();}
+  /* 平移边界：放大后图片边缘最多拖到贴视口边，留 EDGE_PAD 余量（不贴死、露一点背景缝）。
+     图片比视口小时居中、不允许平移。pan 用归一化存储，这里按当前 scale 折算成实际像素。 */
+  var EDGE_PAD=24;   // 边界余量：图片边缘与视口边至少留 24px，不完全对齐
+  function panLimit(){
+    var img=$('#bigimg');
+    var baseW=img?img.offsetWidth:0, baseH=img?img.offsetHeight:0;
+    var cw=window.innerWidth, ch=window.innerHeight;
+    var dispW=baseW*bigScale, dispH=baseH*bigScale;
+    // 允许的最大平移 = 图片超出视口的一半 - 余量；不足 0 则不允许平移
+    return {
+      mx:Math.max(0,(dispW-cw)/2-EDGE_PAD),
+      my:Math.max(0,(dispH-ch)/2-EDGE_PAD)
+    };
+  }
+  function clampPan(){
+    var lim=panLimit(), mx=lim.mx, my=lim.my;
+    var px=panNX*(bigScale-1), py=panNY*(bigScale-1);
+    px=Math.max(-mx,Math.min(mx,px));
+    py=Math.max(-my,Math.min(my,py));
+    panX=px;panY=py;
+    // 反算归一化值，避免下次缩放时把已 clamp 的量又放大回去
+    var k=Math.max(0.0001,bigScale-1);
+    panNX=px/k;panNY=py/k;
+  }
+  /* 橡皮筋：拖动中允许把图片拖出边界（用户"抓住时自己控制"），超出部分按 RUBBER 阻尼衰减，
+     越往外拖越沉；松手时由 mouseup 调 clampPan() 回弹到合法位置（"松开归程序管"）。 */
+  var RUBBER=0.35;
+  function rubberPan(){
+    var lim=panLimit(), k=Math.max(0.0001,bigScale-1);
+    var px=panNX*k, py=panNY*k;
+    var mx=lim.mx, my=lim.my;
+    if(px> mx) px= mx+(px- mx)*RUBBER;
+    if(px<-mx) px=-mx+(px+mx)*RUBBER;
+    if(py> my) py= my+(py- my)*RUBBER;
+    if(py<-my) py=-my+(py+my)*RUBBER;
+    panX=px;panY=py;
+  }
+  /* v5.13.23：未放大时的左右滑动切图（对齐 B 站图文手势）。
+     拖动中图片跟手位移；松手若超过阈值 → 朝拖动方向快速滑出视口（180ms），滑完切上一/下一张；
+     未过阈值 → 柔和回弹到原位。放大状态下不启用（放大时拖动是平移，见下方 mousedown）。 */
+  var SLIDE_MS=180;              // 滑出动画时长（B 站边缘消失很快）
+  function slideAnim(on){
+    var img=$('#bigimg');
+    img.style.transition=on?('transform '+SLIDE_MS+'ms cubic-bezier(.4,0,1,1),opacity '+SLIDE_MS+'ms linear'):'';
+  }
+  function softSnapBack(){
+    var img=$('#bigimg');
+    slideAnim(true);
+    panX=0;panY=0;panNX=0;panNY=0;applyTransform();
+    setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
+  }
+  function swipeSwitch(dir){
+    var img=$('#bigimg');
+    if(!img)return;
+    var outX=(dir>0?-1:1)*window.innerWidth*1.15;   // 朝拖动方向滑出：向左拖(dir=1)→图向左出
+    slideAnim(true);
+    img.style.opacity='0';
+    img.style.transform='translate('+outX+'px,0px) scale('+bigScale+')';
+    setTimeout(function(){
+      slideAnim(false);
+      img.style.opacity='';
+      img.style.transform='';
+      stepBig(dir);                                   // 切下一张(dir=1)/上一张(dir=-1)
+    },SLIDE_MS);
+  }
+  /* 统一缩放入口：以图片中心为锚点（transform-origin:center，pan 随 scale 等比变化）。
+     下限 BIG_MIN=1：到下限后继续缩返回 false，调用方据此「滚轮无效」。 */
+  /* v5.13.24：缩放以鼠标为锚点（zoom-to-cursor，对齐 B 站/主流看图）。
+     视觉中心 = 视口中心 + pan。鼠标相对视口中心偏移 d，则鼠标指着的图像内容坐标 = (d - pan)/s_old；
+     缩放后要让该内容仍落在鼠标处：pan_new = d - (d - pan_old)*(s_new/s_old)。
+     ax/ay 不传（点击放大等）时退回中心缩放。 */
+  function setScale(s,ax,ay){
+    if(bigIdx<0)return false;
+    s=Math.max(BIG_MIN,Math.min(BIG_MAX,s));
+    if(Math.abs(s-bigScale)<0.001)return false;   // 已到边界，无效
+    var oldS=bigScale;
+    if(ax!=null&&ay!=null&&oldS>0){
+      var cw=window.innerWidth, ch=window.innerHeight;
+      var dx=ax-cw/2, dy=ay-ch/2;              // 鼠标相对视口中心
+      var pxOld=panNX*(oldS-1), pyOld=panNY*(oldS-1);
+      var ratio=s/oldS;
+      var pxNew=dx-(dx-pxOld)*ratio;
+      var pyNew=dy-(dy-pyOld)*ratio;
+      var k=Math.max(0.0001,s-1);
+      panNX=pxNew/k; panNY=pyNew/k;            // 转换回归一化存储
+    }
+    bigScale=s;
+    zoomed=bigScale>1.02;
+    clampPan();
+    applyTransform();
+    return true;
+  }
+  function resetZoom(){zoomed=false;bigScale=1;panX=0;panY=0;panNX=0;panNY=0;baseFit();placeImage();}
   // 点图片：适应 <-> 放大(1:1原图，放不下就以视口为上限)
   function toggleZoom(e){
     var img=$('#bigimg');
     if(!img.naturalWidth)return;
     if(!zoomed){
-      var availW=window.innerWidth-32, availH=window.innerHeight-32;
-      bigScale=Math.min(img.naturalWidth/availW, img.naturalHeight/availH)<=1
-        ? Math.min(img.naturalWidth/img.offsetWidth, 6)
-        : Math.min(availW/img.offsetWidth, availH/img.offsetHeight, 6);
-      bigScale=Math.max(1,bigScale);
-      zoomed=true;panX=0;panY=0;
+      /* B站点击放大 = 放大到原图 1:1 像素尺寸（看局部细节）。
+         默认 baseFit 是 contain（整图适应视口，显示尺寸 ≤ 原图），
+         所以放大倍率 = 原图宽 / 当前显示宽 = 1/r。
+         原图大于视口时放大后只显示局部大图 —— 对齐 B 站看图。
+         删掉旧的「填满视口」分支：那会把大图只放大到整图刚好铺满，看不到局部。 */
+      var s=img.naturalWidth/img.offsetWidth;
+      bigScale=Math.max(BIG_MIN,Math.min(BIG_MAX,s));
+      zoomed=true;panX=0;panY=0;panNX=0;panNY=0;   // 放大回到居中
       img.style.cursor='grab';
     }else{
       resetZoom();img.style.cursor='zoom-in';
@@ -4943,7 +5071,7 @@ body.locked{overflow:hidden!important}
     openBig(at);
   }
   function openBig(i){
-    bigIdx=i;zoomed=false;bigScale=1;panX=0;panY=0;
+    bigIdx=i;zoomed=false;bigScale=1;panX=0;panY=0;panNX=0;panNY=0;drag=null;
     var o=bigList()[i];if(!o){return;}
     var bi=$('#bigimg');
     if(!bi)return;
@@ -4967,13 +5095,8 @@ body.locked{overflow:hidden!important}
        visibility 不参与布局，不影响 offsetWidth 的读取。 */
     bi.style.visibility='hidden';
     bi.style.left='-9999px';bi.style.top='-9999px';
-    /* v5.7.1：收藏集卡面没有原图文可跳，说明栏不显示「打开原图文」 */
-    var isDlc=(o.kind==='dlc');
-    $('#cap').innerHTML=esc(o.name)+(o.pub?(' · '+esc(o.pub)):'')+
-      (o.total>1?(' · 第 '+(o.idx+1)+'/'+o.total+' 张'):'')+
-      (isDlc?'':' <span id="caplink">打开原图文 ↗</span>');
-    var cl=$('#caplink');
-    if(cl)cl.onclick=function(e){e.stopPropagation();goPost(o.url,o.id);};
+    /* v5.13.22：按用户要求整行图注（昵称 / 第几张 / 打开原图文）全部去掉 —— CSS 里 #cover .cap display:none，
+       这里不再生成任何内容，也不再绑定「打开原图文」跳转。图片本身仍可点放大/拖动。 */
     var apply=function(){
       if(token!==bigToken)return;      // 过期回调，丢弃
       if(!bi.naturalWidth)return;
@@ -4992,7 +5115,7 @@ body.locked{overflow:hidden!important}
     if(bi.complete&&bi.naturalWidth)apply();
   }
   function closeBig(){
-    $('#cover').classList.remove('show');bigIdx=-1;zoomed=false;bigScale=1;panX=0;panY=0;
+    $('#cover').classList.remove('show');bigIdx=-1;zoomed=false;bigScale=1;panX=0;panY=0;panNX=0;panNY=0;drag=null;
     document.body.classList.remove('locked');
     /* v5.8.4：复位 visibility/位置 —— 否则若在「隐藏中间态」时被关掉，
        下次打开第一帧会是一片空白（图藏着不出来）。 */
@@ -5019,26 +5142,72 @@ body.locked{overflow:hidden!important}
   };
   $('#cap').onclick=function(e){e.stopPropagation();};
   $('#cover').onclick=function(e){if(e.target.id==='cover')closeBig();};
-  // 放大后拖动平移（支持上下左右）
+  /* 拖动分两种（对齐 B 站）：
+     - 未放大：左右滑切图（跟手 → 过阈值滑出切上一/下一张，否则回弹）；
+     - 放大后：平移 + 橡皮筋（抓着可拖出边界，松手柔和回弹）。 */
   $('#bigimg').addEventListener('mousedown',function(e){
-    if(!zoomed)return;
-    drag={x:e.clientX,y:e.clientY,px:panX,py:panY};dragMoved=false;
+    if(bigIdx<0)return;
+    drag={x:e.clientX,y:e.clientY,nx:panNX,ny:panNY,mode:zoomed?'pan':'swipe'};
+    dragMoved=false;
+    slideAnim(false);              // 拖动中去掉过渡，跟手
     this.style.cursor='grabbing';e.preventDefault();
   });
   document.addEventListener('mousemove',function(e){
     if(!drag)return;
     var dx=e.clientX-drag.x, dy=e.clientY-drag.y;
     if(Math.abs(dx)>3||Math.abs(dy)>3)dragMoved=true;
-    panX=drag.px+dx;panY=drag.py+dy;applyTransform();
+    if(drag.mode==='swipe'){
+      // 未放大：图片跟手横向位移（轻微阻尼 0.7），纵向不动
+      panX=dx*0.7;panY=0;applyTransform();
+    }else{
+      var k=Math.max(0.0001,bigScale-1);
+      panNX=drag.nx+dx/k; panNY=drag.ny+dy/k;
+      rubberPan(); applyTransform();   // 抓住时可拖出边界（橡皮筋），松手才回弹
+    }
   });
-  document.addEventListener('mouseup',function(){
-    if(drag){drag=null;$('#bigimg').style.cursor=zoomed?'grab':'zoom-in';}
+  document.addEventListener('mouseup',function(e){
+    if(!drag)return;
+    var d=drag;drag=null;
+    var img=$('#bigimg');
+    if(d.mode==='swipe'){
+      var dx=(e&&e.clientX!=null?e.clientX:d.x)-d.x;
+      var th=Math.max(60,window.innerWidth*0.18);   // 阈值：视口 18% 或 60px
+      if(Math.abs(dx)>=th){
+        panX=0;panY=0;panNX=0;panNY=0;
+        swipeSwitch(dx<0?1:-1);                     // 向左拖→下一张，向右拖→上一张
+      }else{
+        softSnapBack();                             // 未过阈值：柔和回弹
+      }
+    }else{
+      slideAnim(true);                              // 放大松手：柔和回弹（带过渡）
+      clampPan();applyTransform();
+      setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
+    }
+    if(img)img.style.cursor=zoomed?'grab':'zoom-in';
   });
-  // 滚轮缩放
+  /* v5.13.21：滚轮行为对齐 B 站——
+     Ctrl+滚轮 = 缩放（中心为锚，下限=适应视口，到下限后无效）；
+     单纯滚轮 = 上下滚动/平移图片，绝不缩放。 */
   $('#cover').addEventListener('wheel',function(e){
-    if(bigIdx<0)return;e.preventDefault();
-    bigScale=Math.max(.2,Math.min(8,bigScale*(e.deltaY<0?1.15:1/1.15)));
-    zoomed=bigScale>1.02;applyTransform();
+    if(bigIdx<0)return;
+    if(e.ctrlKey||e.metaKey){
+      e.preventDefault();
+      /* v5.13.24：改为线性增量（对齐 B 站）——按滚动距离算，不是固定倍率相乘。
+         普通鼠标一格 deltaY≈120 → 0.35；触控板小步高频自然累积，手感顺滑。
+         deltaMode=1(行) 时 deltaY 很小，乘 16 归一到像素量级。以鼠标位置为缩放锚点。 */
+      var dy=e.deltaY*(e.deltaMode===1?16:1);
+      setScale(bigScale+(-dy/120)*0.35, e.clientX, e.clientY);
+      $('#bigimg').style.cursor=zoomed?'grab':'zoom-in';
+      return;
+    }
+    // 单纯滚轮：只上下滚动图片（平移），不缩放；未放大时图已适配视口，无可滚动空间
+    if(!zoomed)return;
+    e.preventDefault();
+    var k=Math.max(0.0001,bigScale-1);
+    // 每格滚轮约滚动 60px（deltaY=120 时），再折算到归一化坐标
+    // v5.13.22：方向调反 —— 滚轮向下(deltaY>0)图片内容上移看下方，panY 应减小
+    panNY=panNY-(e.deltaY/100)*60/k;
+    clampPan(); applyTransform();
   },{passive:false});
   window.addEventListener('resize',function(){if(bigIdx>=0){baseFit();placeImage();}});
   document.addEventListener('keydown',function(e){
@@ -9409,5 +9578,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.20] 已加载。');
+  console.log('[B站图文聚合器 v5.13.26] 已加载。');
 })();
