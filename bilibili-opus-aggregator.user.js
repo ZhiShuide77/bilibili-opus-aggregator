@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.31
+// @version      5.13.32
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,9 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.32 【修 v5.13.31 三处体验】①光标回归系统默认 grab/grabbing（自造 SVG 太大太黑，反而难用）；
+//              ②修「遮罩断崖式全透明」——超阈值原本直接 closeBig()瞬间 display:none，改为 200ms 淡出动画后再关闭；
+//              渐变加 smoothstep 缓动+图片同步淡出，到 2 倍阈值才全透明，全程平滑；③纵向关闭阈值 18%→25%。
 // @changelog    v5.13.31 【看图三处体验修复】①光标改自定义 SVG 白填充黑描边手型（系统纯白小手在浅色图上几乎看不见）；
 //              ②修「拖动松手在图片外会误关看图」——mouseup 后浏览器补发 click 命中 #cover 触发关闭，用 lastDragEnd 拦住 300ms；
 //              ③新增上下拖动退出：纵向拖动图片跟手移动、遮罩随距离渐隐(对齐 B 站)，过阈值(视口18%或180px)松手关闭，否则回弹恢复。
@@ -2021,11 +2024,10 @@ html[data-card-style="compact"] .card .ft{margin-top:6px;padding-top:6px;border-
 body.locked{overflow:hidden!important}
 #cover{position:fixed;inset:0;background:var(--viewer-scrim);z-index:9999;display:none}
 #cover.show{display:block}
-/* v5.13.31：自定义手型光标（SVG 白填充+黑描边双层），避免系统纯白小手在浅色图上看不见。
-   热点取指尖位置(12,3)。grab=张开的抓取手，grabbing=收拢的抓握手。 */
-#bigimg{position:absolute;left:0;top:0;user-select:none;transform-origin:center center;
-  cursor:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'><g stroke='black' stroke-width='2.4' fill='white' stroke-linejoin='round' stroke-linecap='round'><path d='M12 14V5.2a1.9 1.9 0 0 1 3.8 0V13m0-1.2a1.9 1.9 0 0 1 3.8 0V14m0-1.4a1.9 1.9 0 0 1 3.8 0V21c0 4.4-3 7.6-7.4 7.6h-2.6c-2.6 0-4-1-5.4-3.2l-3.3-5.2a1.9 1.9 0 0 1 3-2.3L12 20.5z'/></g></svg>") 12 3, grab}
-#bigimg:active,#bigimg.grabbing{cursor:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'><g stroke='black' stroke-width='2.4' fill='white' stroke-linejoin='round' stroke-linecap='round'><path d='M9 15.5V8.5a1.8 1.8 0 0 1 3.6 0v5.2m0-2.6a1.8 1.8 0 0 1 3.6 0v3.2m0-2a1.8 1.8 0 0 1 3.6 0v3m0-1.6a1.7 1.7 0 0 1 3.4 0V20c0 4.6-3 7.8-7.5 7.8h-2c-2.4 0-3.8-1-5-3l-3.6-5.6a1.8 1.8 0 0 1 2.9-2.1l1.9 1.9z'/></g></svg>") 12 3, grabbing}
+/* v5.13.32：光标回归系统默认 grab/grabbing（自造 SVG 太大太黑，反而更糟）。
+   系统默认手型自带描边阴影，各系统都能看清。 */
+#bigimg{position:absolute;left:0;top:0;user-select:none;transform-origin:center center;cursor:grab}
+#bigimg.grabbing{cursor:grabbing}
 #cover .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;background:var(--nav-soft);color:var(--on-scrim);font-size:30px;line-height:1;display:grid;place-items:center;cursor:pointer;z-index:10001;border:none;user-select:none;padding:0}
 #cover .nav:hover{background:var(--nav-hover)}
 #cover .nav:active{background:var(--nav-active)}
@@ -2368,7 +2370,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.31</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.32</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5037,20 +5039,53 @@ body.locked{overflow:hidden!important}
     return 0.2;
   }
   var _scrimBase=null;
+  var CLOSE_FADE_MS=200;
+  /* 纵向关闭阈值：视口高的 25%（v5.13.32：由 18% 改为 25%，按用户要求）。 */
+  function closeThY(){ return window.innerHeight*0.25; }
   function fadeScrimByDrag(dist){
     var cover=$('#cover');if(!cover)return;
     if(_scrimBase==null)_scrimBase=baseScrimA();
-    var th=Math.min(180,window.innerHeight*0.18);
-    var k=Math.min(1,dist/(th*1.6));           // 拖动到 1.6 倍阈值时完全透明
-    var a=_scrimBase*(1-k);
+    /* v5.13.32：修「断崖式全透明」。旧版到 1.6 倍阈值就线性归零，且松手瞬间 display:none 直接消失。
+       现在：①用 smoothstep 缓动，前段慢、后段快，视觉更连贯；②到 2 倍阈值才完全透明；
+       ③图片本身也随拖动轻微淡出，和遮罩同步，避免"只剩图不发虚"。 */
+    var k=Math.min(1,dist/(closeThY()*2));
+    var e=k*k*(3-2*k);                       // smoothstep
+    var a=_scrimBase*(1-e);
     cover.style.background='rgba(0,0,0,'+a.toFixed(3)+')';
+    var img=$('#bigimg');
+    if(img)img.style.opacity=(1-0.5*e).toFixed(3);
   }
   function fadeScrimRestore(){
     var cover=$('#cover');if(!cover)return;
     cover.style.transition='background '+SLIDE_MS+'ms ease';
     cover.style.background='';                 // 清掉内联，回落到 --viewer-scrim
-    setTimeout(function(){ if(cover)cover.style.transition=''; },SLIDE_MS+20);
+    var img=$('#bigimg');
+    if(img){ img.style.transition='opacity '+SLIDE_MS+'ms ease'; img.style.opacity=''; }
+    setTimeout(function(){
+      if(cover)cover.style.transition='';
+      if(img)img.style.transition='';
+    },SLIDE_MS+20);
     _scrimBase=null;
+  }
+  /* v5.13.32：纵向过阈值后「平滑淡出再关闭」——不再瞬间 display:none。
+     图片顺着拖动方向继续滑出+淡出、遮罩同步淡到 0，动画结束才真正 closeBig()。 */
+  function closeByDragFade(dir){
+    var cover=$('#cover'), img=$('#bigimg');
+    if(img){
+      img.style.transition='transform '+CLOSE_FADE_MS+'ms ease-out, opacity '+CLOSE_FADE_MS+'ms ease-out';
+      img.style.transform='translate('+panX+'px,'+(panY+dir*window.innerHeight*0.5)+'px) scale('+bigScale+')';
+      img.style.opacity='0';
+    }
+    if(cover){
+      cover.style.transition='background '+CLOSE_FADE_MS+'ms ease';
+      cover.style.background='rgba(0,0,0,0)';
+    }
+    setTimeout(function(){
+      closeBig();
+      if(img){ img.style.transition=''; img.style.opacity=''; }
+      if(cover){ cover.style.transition=''; cover.style.background=''; }
+      _scrimBase=null;
+    },CLOSE_FADE_MS+20);
   }
   function swipeSwitch(dir){
     var img=$('#bigimg');
@@ -5196,7 +5231,7 @@ body.locked{overflow:hidden!important}
     /* v5.8.4：复位 visibility/位置 —— 否则若在「隐藏中间态」时被关掉，
        下次打开第一帧会是一片空白（图藏着不出来）。 */
     var bi=$('#bigimg');
-    if(bi){ bi.style.visibility=''; bi.style.left=''; bi.style.top=''; }
+    if(bi){ bi.style.visibility=''; bi.style.left=''; bi.style.top=''; bi.style.opacity=''; bi.style.transition=''; }
     var cov=$('#cover');
     if(cov){ cov.style.background=''; cov.style.transition=''; }   // v5.13.31：清掉纵向拖动渐隐留下的内联遮罩
     _scrimBase=null;
@@ -5363,11 +5398,12 @@ body.locked{overflow:hidden!important}
     var img=$('#bigimg');
     if(d.mode==='swipe'){
       if(d.axis==='y'){
-        /* v5.13.31：纵向拖动松手——过阈值关闭看图（B 站：上下拖出即退出），否则回弹并恢复遮罩。 */
+        /* v5.13.31：纵向拖动松手——过阈值关闭看图，否则回弹并恢复遮罩。
+           v5.13.32：阈值改视口高 25%；过阈值走 closeByDragFade（平滑淡出再关，不再瞬间消失）。 */
         var dy=(e&&e.clientY!=null?e.clientY:d.y)-d.y;
-        var th=Math.min(180,window.innerHeight*0.18);   // 纵向触发阈值：视口 18% 或 180px
+        var th=closeThY();
         if(Math.abs(dy)>=th){
-          closeBig();                                    // 图片已随拖动移出、遮罩已近透明
+          closeByDragFade(dy>0?1:-1);                    // 顺着拖动方向继续滑出+淡出后关闭
           return;
         }
         slideAnim(true);
@@ -9868,5 +9904,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.31] 已加载。');
+  console.log('[B站图文聚合器 v5.13.32] 已加载。');
 })();
