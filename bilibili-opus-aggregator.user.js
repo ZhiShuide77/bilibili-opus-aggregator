@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.32
+// @version      5.13.33
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,10 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.33 【修遮罩「稍微一拖就全透明」的真根因】旧 baseScrimA 从 CSS 变量 --viewer-scrim 正则解析，
+//              解析失败恒返回兜底 0.2——用户把遮罩调深(如90%)后一拖动就被内联 rgba(0,0,0,0.2) 覆盖，
+//              视觉上稍微一拖就全亮。改为直接取 cfg.imgScrim(与 applyScrim 同源)。同时确认光标已是系统默认
+//              grab/grabbing（v5.13.32 已删自造 SVG，无残留、无内联覆盖）。
 // @changelog    v5.13.32 【修 v5.13.31 三处体验】①光标回归系统默认 grab/grabbing（自造 SVG 太大太黑，反而难用）；
 //              ②修「遮罩断崖式全透明」——超阈值原本直接 closeBig()瞬间 display:none，改为 200ms 淡出动画后再关闭；
 //              渐变加 smoothstep 缓动+图片同步淡出，到 2 倍阈值才全透明，全程平滑；③纵向关闭阈值 18%→25%。
@@ -2370,7 +2374,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.32</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.33</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5029,14 +5033,12 @@ body.locked{overflow:hidden!important}
     setTimeout(function(){slideAnim(false);},SLIDE_MS+20);
   }
   /* ===== v5.13.31 遮罩随纵向拖动渐隐（对齐 B 站上下拖退出） =====
-     遮罩是 #cover 的背景色 var(--viewer-scrim, rgba(0,0,0,.2))。拖动时按纵向位移比例把它调淡，
-     拖得越远越透，能透出背后页面——就是 B 站那种「拖出去、背景浮出来」的观感。
-     mmToA：从当前 --viewer-scrim 解析出基础不透明度。 */
+     v5.13.33 修根因：旧 baseScrimA 从 CSS 变量 --viewer-scrim 正则解析，但解析失败恒返回兜底 0.2，
+     于是用户把遮罩调深(如 90%)后，一拖动就被内联 rgba(0,0,0,0.2) 覆盖 → "稍微一拖就全透明"。
+     现在直接取 cfg.imgScrim（与 applyScrim 完全同源），拿到真实百分比。 */
   function baseScrimA(){
-    var v=getComputedStyle(document.documentElement).getPropertyValue('--viewer-scrim')||'';
-    var m=v.match(/rgba?\([^)]*,\s*([\d.]+)\s*\)/);   // 取 rgba 最后一个分量
-    if(m)return Math.max(0,Math.min(1,+m[1]));
-    return 0.2;
+    var p=clampPct(cfg.imgScrim,50);      // applyScrim 也是这么算的
+    return p/100;
   }
   var _scrimBase=null;
   var CLOSE_FADE_MS=200;
@@ -9904,5 +9906,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.32] 已加载。');
+  console.log('[B站图文聚合器 v5.13.33] 已加载。');
 })();
