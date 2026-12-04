@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站图文聚合器 - 图片瀑布流版
 // @namespace    https://github.com/ZhiShuide77/bilibili-opus-aggregator
-// @version      5.13.29
+// @version      5.13.30
 // @description  聚合关注UP主的图文动态，在独立标签页以卡片墙/瀑布流展示。支持可调列数、大图查看、评论、点赞，以及分层过滤；新增收藏集图片/视频视图（动态里点「收藏集」进入）。
 // @author       zhishui (GitHub: ZhiShuide77)
 // @license      MIT (https://github.com/ZhiShuide77/bilibili-opus-aggregator/blob/main/LICENSE)
@@ -14,6 +14,9 @@
 // @repository   GitHub: https://github.com/ZhiShuide77/bilibili-opus-aggregator
 // @repository   Gitea:  https://gitea.com/zhishui/scripts-collection
 // @feedback     QQ群: 1130509805
+// @changelog    v5.13.30 【滑动切图改为「甩动速度」判定，对齐 B 站】旧版看位移(视口18%或60px)——慢慢拖到边缘
+//              甚至拖到最边都会切；B 站看的是松手瞬间的速度：快速一甩才切，慢拖到哪都不切。改为记录最近120ms
+//              轨迹算甩动速度(阈值0.45px/ms)+最小位移24px，按速度方向切换；跟手位移加软边界(超视口30%后递减)更接近原生手感。
 // @changelog    v5.13.29 【属性面板两处修复】①视频「新标签打开」直链会被浏览器当下载（且 B站 CDN 带防盗链），
 //              改为「复制直链」，点击复制视频 URL；②文件大小一直卡「查询中」——旧 queryImgSize 在 fetch 失败/
 //              无 content-length 时 catch 为空、永不回调；改为加 6s 超时且成败必回调，跨域读不到显示「未知（跨域无法读取）」。
@@ -2358,7 +2361,7 @@ body.locked{overflow:hidden!important}
 <div class="wrap">
   <div class="hdr" id="hdr">
   <div class="top">
-    <h1>B站图文聚合</h1><span class="ver">v5.13.29</span><span class="scope" id="scope"></span>
+    <h1>B站图文聚合</h1><span class="ver">v5.13.30</span><span class="scope" id="scope"></span>
     <span class="godlc" id="hdrDlc" title="打开该UP动态里出现的收藏集（图片+视频，仅UP图文页）">UP收藏集</span>
     <span class="spacer"></span>
     <label class="hintlab" id="colslab">列数 <input type="range" id="cols" min="1" max="8" value="4"></label>
@@ -5000,6 +5003,12 @@ body.locked{overflow:hidden!important}
      拖动中图片跟手位移；松手若超过阈值 → 朝拖动方向快速滑出视口（180ms），滑完切上一/下一张；
      未过阈值 → 柔和回弹到原位。放大状态下不启用（放大时拖动是平移，见下方 mousedown）。 */
   var SLIDE_MS=180;              // 滑出动画时长（B 站边缘消失很快）
+  /* v5.13.30：滑动切图改成「甩动速度」判定（对齐 B 站）——
+     旧版看位移(视口18%)，慢慢拖到边缘也会切；B 站看松手瞬间的速度，
+     慢慢拖到最边都不切，快速一甩才切。 */
+  var SWIPE_VEL=0.45;            // 甩动速度阈值 px/ms（≈450px/s），够快才切
+  var SWIPE_MIN=24;              // 最小位移，防手抖误触
+  var SWIPE_WIN=120;             // 取最近 120ms 的轨迹算瞬时速度
   function slideAnim(on){
     var img=$('#bigimg');
     img.style.transition=on?('transform '+SLIDE_MS+'ms cubic-bezier(.4,0,1,1),opacity '+SLIDE_MS+'ms linear'):'';
@@ -5257,7 +5266,8 @@ body.locked{overflow:hidden!important}
      - 放大后：平移 + 橡皮筋（抓着可拖出边界，松手柔和回弹）。 */
   $('#bigimg').addEventListener('mousedown',function(e){
     if(bigIdx<0)return;
-    drag={x:e.clientX,y:e.clientY,nx:panNX,ny:panNY,mode:zoomed?'pan':'swipe'};
+    drag={x:e.clientX,y:e.clientY,nx:panNX,ny:panNY,mode:zoomed?'pan':'swipe',
+          t0:(e.timeStamp||Date.now()), traj:[{x:e.clientX,t:(e.timeStamp||Date.now())}]};
     dragMoved=false;
     slideAnim(false);              // 拖动中去掉过渡，跟手
     this.style.cursor='grabbing';e.preventDefault();
@@ -5267,8 +5277,21 @@ body.locked{overflow:hidden!important}
     var dx=e.clientX-drag.x, dy=e.clientY-drag.y;
     if(Math.abs(dx)>3||Math.abs(dy)>3)dragMoved=true;
     if(drag.mode==='swipe'){
-      // 未放大：图片跟手横向位移（轻微阻尼 0.7），纵向不动
-      panX=dx*0.7;panY=0;applyTransform();
+      // v5.13.30：记录轨迹（只留最近 SWIPE_WIN 内的点），用于松手时算甩动速度
+      var t=(e.timeStamp||Date.now());
+      if(drag.traj){
+        drag.traj.push({x:e.clientX,t:t});
+        while(drag.traj.length>2 && t-drag.traj[0].t>SWIPE_WIN) drag.traj.shift();
+      }
+      /* 未放大：图片跟手横向位移。轻阻尼 0.7；拖出超过视口 30% 后边际递减（越拖越沉），
+         避免图能一直拖到屏幕外很远——这也是 B 站的手感。 */
+      var raw=dx*0.7;
+      var soft=window.innerWidth*0.30;
+      if(Math.abs(raw)>soft){
+        var over=(Math.abs(raw)-soft)*0.35;          // 超出部分打折
+        raw=(raw<0?-1:1)*(soft+over);
+      }
+      panX=raw;panY=0;applyTransform();
     }else{
       var k=Math.max(0.0001,bigScale-1);
       panNX=drag.nx+dx/k; panNY=drag.ny+dy/k;
@@ -5281,12 +5304,27 @@ body.locked{overflow:hidden!important}
     var img=$('#bigimg');
     if(d.mode==='swipe'){
       var dx=(e&&e.clientX!=null?e.clientX:d.x)-d.x;
-      var th=Math.max(60,window.innerWidth*0.18);   // 阈值：视口 18% 或 60px
-      if(Math.abs(dx)>=th){
+      /* v5.13.30：改「甩动速度」判定（对齐 B 站）。
+         取最近 SWIPE_WIN 内的轨迹算速度：(松手位移)/(时间)。慢速拖到边缘速度接近 0 → 回弹；
+         快速一甩速度够大 → 切图。位置不再作判据。 */
+      var tEnd=(e&&e.timeStamp)||Date.now();
+      var traj=d.traj||[];
+      var speed=0;
+      if(traj.length>=2){
+        // 找窗口内最早的轨迹点
+        var first=traj[0];
+        for(var ti=0;ti<traj.length;ti++){ if(tEnd-traj[ti].t<=SWIPE_WIN){first=traj[ti];break;} }
+        var dt=Math.max(1,tEnd-first.t);
+        var xEnd=(e&&e.clientX!=null?e.clientX:traj[traj.length-1].x);
+        speed=(xEnd-first.x)/dt;                 // px/ms，正=向右甩，负=向左甩
+      }
+      var fast=Math.abs(speed)>=SWIPE_VEL && Math.abs(dx)>=SWIPE_MIN;
+      if(fast){
         panX=0;panY=0;panNX=0;panNY=0;
-        swipeSwitch(dx<0?1:-1);                     // 向左拖→下一张，向右拖→上一张
+        // 方向按甩动方向（速度符号），不再按最终位置
+        swipeSwitch(speed<0?1:-1);               // 向左甩→下一张，向右甩→上一张
       }else{
-        softSnapBack();                             // 未过阈值：柔和回弹
+        softSnapBack();                          // 速度不够：无论拖多远都柔和回弹
       }
     }else{
       slideAnim(true);                              // 放大松手：柔和回弹（带过渡）
@@ -9759,5 +9797,5 @@ body.locked{overflow:hidden!important}
   placeFabUp();
   setTimeout(placeFabUp, 600);
   bgTick(placeFabUp, 2000);
-  console.log('[B站图文聚合器 v5.13.29] 已加载。');
+  console.log('[B站图文聚合器 v5.13.30] 已加载。');
 })();
